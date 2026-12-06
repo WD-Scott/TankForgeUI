@@ -50,17 +50,22 @@ end
 
 -- Frames ---------------------------------------------------------------------
 
+local list, seen = {}, {}   -- Loot.Frames' result, reused between calls
+local function add(f)
+    if type(f) == "table" and f.SetParent and not seen[f] then
+        seen[f] = true
+        list[#list + 1] = f
+    end
+end
+
 --- Blizzard's roll windows: the container (when there is one) and every roll frame,
---- named or listed in the container's rollFrames, each once.
+--- named or listed in the container's rollFrames, each once. Called on every
+--- 0.5s tick while a roll is held back, so the returned list is reused: read it
+--- before the next call.
 ---@return table[]
 function Loot.Frames()
-    local list, seen = {}, {}
-    local function add(f)
-        if type(f) == "table" and f.SetParent and not seen[f] then
-            seen[f] = true
-            list[#list + 1] = f
-        end
-    end
+    wipe(list)
+    wipe(seen)
     local container = _G.GroupLootContainer
     add(container)
     local count = math.max(MAX_FRAMES, tonumber(_G.NUM_GROUP_LOOT_FRAMES) or 0)

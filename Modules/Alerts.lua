@@ -81,7 +81,7 @@ end)
 
 local C = Style.colors
 
------ "Taunt is ready" or "Taunt in 8s" for your single-target taunt, nil without one.
+--- "Taunt is ready" or "Taunt in 8s" for your single-target taunt, nil without one.
 local function TauntState()
     for _, e in ipairs(Tank.icons) do
         if e.def.kind == "taunt" then
@@ -181,13 +181,18 @@ TF:On("UNLOCKED", function(on)
     Style.FitAnchor("alerts")
 end)
 
+--- Show a sample alert (shown even with alerts off), to check where it appears and how it sounds.
+function Alerts:Test()
+    self:Show("Kobold Geomancer is on your healer!", { sub = "Taunt is ready", color = C.bad,
+        sound = "warning", kind = "test", hold = 4 })
+end
+
 TF:AddCommand("test", function(args)
     if strlower(strtrim(args or "")) == "healer" then
         if ns.Healer then ns.Healer:Test() end
         return
     end
-    Alerts:Show("Kobold Geomancer is on your healer!", { sub = "Taunt is ready", color = C.bad,
-        sound = "warning", kind = "test", hold = 4 })
+    Alerts:Test()
 end, "[healer] - show a test alert", { group = "Debugging", details = {
     "(no argument) - show a sample alert, to check where it appears and how it sounds",
     "healer - force the healer panel shown/hidden without a party; use in combat to test it, again to stop",

@@ -51,6 +51,15 @@ function Charts.EncodeTimeline(tl, duration)
     return { n = n, s = table.concat(s), h = table.concat(h), trunc = tl.trunc or nil }
 end
 
+--- A finished pull's encoded timeline, encoded once however many records keep it
+--- (the pull report and the run both do). Cached on the pull, which isn't saved.
+---@param p Pull
+---@return EncodedTimeline|nil
+function Charts.PullTimeline(p)
+    if p.tlEncoded == nil then p.tlEncoded = Charts.EncodeTimeline(p.tl, p.duration) or false end
+    return p.tlEncoded or nil
+end
+
 --- Runs of the same state in the first n characters of a band string.
 ---@param s string
 ---@param n integer|nil default #s
@@ -180,10 +189,8 @@ local BAND_H = 8
 local LEGEND_H = 14
 
 --- A pull, left to right: a band showing when you were hit with and without
---- your mitigation, hit counts above it, and amber marks where you died.
---- opts.legend: draw a legend row on top (adds 14px to the height).
---- The pull timeline: a band (mitigation up / hit without it / untracked), hit
---- columns above it and death markers. opts.legend adds a legend row.
+--- your mitigation (or untracked), hit counts above it, and amber marks where
+--- you died. opts.legend: draw a legend row on top (adds 14px to the height).
 ---@return table frame with :SetData(tl, deaths, amName)
 function Charts.Timeline(parent, w, h, opts)
     opts = opts or {}
@@ -306,15 +313,6 @@ end
 
 -- Dot plot -------------------------------------------------------------------
 
-local function MakeRound(f, t)
-    if not f.CreateMaskTexture then return end
-    local ok, mask = pcall(f.CreateMaskTexture, f)
-    if not ok or not mask then return end
-    mask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-    mask:SetAllPoints(t)
-    t:AddMaskTexture(mask)
-end
-
 --- One row: a faint track with a dot per series on a shared scale.
 --- points: { value, color, letter, tip = fn(GameTooltip) }
 ---@return table frame with :SetData(points)
@@ -329,11 +327,11 @@ function Charts.Dots(parent, w, h)
         d.ring = f:CreateTexture(nil, "ARTWORK", nil, 1)
         d.ring:SetTexture(Style.FLAT)
         d.ring:SetSize(DOT + 4, DOT + 4)
-        MakeRound(f, d.ring)
+        Style.Round(f, d.ring)
         d.dot = f:CreateTexture(nil, "ARTWORK", nil, 2)
         d.dot:SetTexture(Style.FLAT)
         d.dot:SetSize(DOT, DOT)
-        MakeRound(f, d.dot)
+        Style.Round(f, d.dot)
         d.dot:SetPoint("CENTER", d.ring, "CENTER")
         f.dots[i] = d
         return d
@@ -401,11 +399,7 @@ function Charts.Segment(parent, labels, width, onSelect)
     local bw = math.floor((width - gap * (#labels - 1)) / #labels)
     local function Refresh()
         for i, b in ipairs(seg.buttons) do
-            local on = i == seg.selected
-            local col = on and C.accent or C.muted
-            b.label:SetTextColor(col[1], col[2], col[3])
-            Style.SetBorderColor(b, unpack(on and Style.HOVER or Style.BORDER))
-            b.bg:SetVertexColor(on and 0.17 or 0.13, on and 0.15 or 0.14, on and 0.12 or 0.17, 1)
+            Style.SetSelected(b, i == seg.selected)
         end
     end
     for i, text in ipairs(labels) do

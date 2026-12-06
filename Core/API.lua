@@ -207,29 +207,28 @@ end
 --- and treats a secret or missing answer as "ask the next one".
 ---@param spellID number
 ---@return boolean
-function API.IsSpellKnown(spellID)
-    if type(spellID) ~= "number" then return false end
-    local SB = _G.C_SpellBook
-    if SB then
-        local probes = { SB.IsSpellKnownOrInSpellBook, SB.IsSpellKnown, SB.IsSpellInSpellBook }
-        for i = 1, 3 do
-            local fn = probes[i]
-            if type(fn) == "function" then
-                local r = safe(fn, spellID)
-                if not API.IsSecret(r) and r ~= nil then return r == true end
-            end
-        end
-    end
-    -- A numeric loop: ipairs would stop at the first missing function.
-    local probes = { _G.IsSpellKnownOrOverridesKnown, _G.IsPlayerSpell, _G.IsSpellKnown }
-    for i = 1, 3 do
-        local fn = probes[i]
+local SPELLBOOK_PROBES = { "IsSpellKnownOrInSpellBook", "IsSpellKnown", "IsSpellInSpellBook" }  -- on C_SpellBook
+local GLOBAL_PROBES = { "IsSpellKnownOrOverridesKnown", "IsPlayerSpell", "IsSpellKnown" }        -- on _G
+
+-- The first readable answer from tbl[names[i]](spellID), or nil. A numeric
+-- loop over names, since any of the functions may be missing on this client.
+local function Probe(tbl, names, spellID)
+    if not tbl then return nil end
+    for i = 1, #names do
+        local fn = tbl[names[i]]
         if type(fn) == "function" then
             local r = safe(fn, spellID)
             if not API.IsSecret(r) and r ~= nil then return r == true end
         end
     end
-    return false
+    return nil
+end
+
+function API.IsSpellKnown(spellID)
+    if type(spellID) ~= "number" then return false end
+    local r = Probe(_G.C_SpellBook, SPELLBOOK_PROBES, spellID)
+    if r == nil then r = Probe(_G, GLOBAL_PROBES, spellID) end
+    return r == true
 end
 
 --- The item link for a group loot roll, or nil.
@@ -345,7 +344,7 @@ end
 
 -- Unit values ----------------------------------------------------------------
 
------ Raw unit values, possibly secret: for widgets, or for PlainNumber.
+--- Raw unit values, possibly secret: for widgets, or for PlainNumber.
 function API.UnitHealthRaw(unit) return safe(_G.UnitHealth, unit) end
 function API.UnitHealthMaxRaw(unit) return safe(_G.UnitHealthMax, unit) end
 function API.UnitPowerRaw(unit, ptype) return safe(_G.UnitPower, unit, ptype) end
@@ -365,6 +364,48 @@ function API.PowerFraction(unit, ptype)
     local max = API.PlainNumber(API.UnitPowerMaxRaw(unit, ptype))
     if cur and max and max > 0 then return cur / max end
     return nil
+end
+
+-- Damage meter ---------------------------------------------------------------
+
+--- Damage done in the most recent combat, from Blizzard's damage meter
+--- (C_DamageMeter), by source name cut to its first word (no realm, no
+--- suffix the meter adds), matching UnitName. nil when the
+--- client has no meter or it's turned off. Sources whose name or amount is
+--- secret (in combat) are left out, so read this after combat. The second
+--- value counts the session's sources and how many of them were readable.
+---@return table<string, {dmg: number, class: string|nil}>|nil
+---@return {sources: integer, plain: integer}|nil
+function API.DamageBySource()
+    local DM, E = _G.C_DamageMeter, _G.Enum
+    if type(DM) ~= "table" or type(E) ~= "table" then return nil end
+    local avail = safe(DM.IsDamageMeterAvailable)
+    if avail ~= nil and API.PlainBool(avail) ~= true then return nil end
+    local sessionType = E.DamageMeterSessionType and E.DamageMeterSessionType.Current
+    local meterType = E.DamageMeterType and E.DamageMeterType.DamageDone
+    if sessionType == nil or meterType == nil then return nil end
+    local session = safe(DM.GetCombatSessionFromType, sessionType, meterType)
+    if type(session) ~= "table" or API.IsSecret(session) then return nil end
+    local sources = session.combatSources
+    if type(sources) ~= "table" or API.IsSecret(sources) then return nil end
+    local out, counts = {}, { sources = 0, plain = 0 }
+    for _, s in ipairs(sources) do
+        counts.sources = counts.sources + 1
+        if type(s) == "table" and not API.IsSecret(s) then
+            local name = API.PlainString(s.name)
+            local dmg = API.PlainNumber(s.totalAmount)
+            if name and dmg then
+                counts.plain = counts.plain + 1
+                -- The meter can add to the name ("Desmonious Rex" for party member
+                -- Desmonious) or a realm; UnitName gives just the first word.
+                name = name:match("^[^%s%-]+") or name
+                local class = API.PlainString(s.classFilename)
+                local e = out[name]
+                if e then e.dmg = e.dmg + dmg else out[name] = { dmg = dmg, class = class } end
+            end
+        end
+    end
+    return out, counts
 end
 
 -- Widgets --------------------------------------------------------------------

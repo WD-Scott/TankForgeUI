@@ -145,3 +145,39 @@ describe("Placement micro-button alerts", function()
         assert.is_true(talent:IsClampedToScreen())
     end)
 end)
+
+describe("Placement bags", function()
+    local bags
+    local function load()
+        bags = {}
+        addon.load({ setup = function(w)
+            _G.UIParent:SetSize(1920, 1080)
+            for i = 1, 3 do
+                local f = w.NewFrame("Frame", "ContainerFrame" .. i, _G.UIParent)
+                f:SetSize(200, 150)
+                f.GetID = function() return i - 1 end
+                f:Hide()
+                bags[i] = f
+            end
+        end })
+    end
+    after_each(function() wow.uninstall() end)
+
+    it("lays out a burst of opened bags once, on the next frame", function()
+        load()
+        local layouts = 0
+        local clear = bags[1].ClearAllPoints
+        rawset(bags[1], "ClearAllPoints", function(self) layouts = layouts + 1 return clear(self) end)
+        for _, f in ipairs(bags) do
+            f:Show()
+            wow.run(f, "OnShow")
+        end
+        assert.are.equal(0, layouts)
+        wow.advance(0)
+        assert.are.equal(1, layouts)
+        -- Stacked upward from the bottom right: the backpack lowest.
+        local _, _, _, _, y1 = bags[1]:GetPoint(1)
+        local _, _, _, _, y2 = bags[2]:GetPoint(1)
+        assert.is_true(y2 > y1)
+    end)
+end)

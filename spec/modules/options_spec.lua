@@ -146,3 +146,37 @@ describe("Options window", function()
         end
     end)
 end)
+
+describe("Options opacity sliders", function()
+    after_each(function() wow.uninstall() end)
+
+    local function open()
+        local A = addon.load()
+        A.TF:OpenOptions()
+        return A, A.ns.Options.sliders
+    end
+
+    it("only follows the cursor while dragging", function()
+        local _, sliders = open()
+        local s = sliders["party.alpha"]
+        assert.is_nil(s:GetScript("OnUpdate"))
+        wow.run(s, "OnMouseDown")
+        assert.is_function(s:GetScript("OnUpdate"))
+        wow.run(s, "OnMouseUp")
+        assert.is_nil(s:GetScript("OnUpdate"))
+    end)
+
+    it("applies just that frame's opacity, without re-assigning party units", function()
+        local A, sliders = open()
+        local assigned = 0
+        local assign = A.ns.Party.Assign
+        A.ns.Party.Assign = function(...) assigned = assigned + 1 return assign(...) end
+        A.TF.db.party.oocAlpha = 1
+        sliders["party.oocAlpha"]:SetFromUser(0.5)
+        A.ns.Party.Assign = assign
+        assert.are.equal(0.5, A.TF.db.party.oocAlpha)
+        assert.are.equal(0.5, A.ns.Party.frame:GetAlpha())
+        assert.are.equal(0, assigned)
+        assert.are.equal("50%", sliders["party.oocAlpha"].value:GetText())
+    end)
+end)

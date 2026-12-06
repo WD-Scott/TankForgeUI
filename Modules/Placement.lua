@@ -168,10 +168,11 @@ if type(_G.UpdateContainerFrameAnchors) == "function" then
 end
 
 -- Some ways of opening bags place them after the window shows; catch those a
--- frame later.
-local function Deferred() C_Timer.After(0, PlaceBags) end
+-- frame later. Opening every bag shows each window in the same frame: lay
+-- them out once, not once per window.
+local placeSoon = TF:Coalesce(PlaceBags)
 TF:On("LOGIN", function()
-    for _, f in ipairs((ContainerFrames())) do f:HookScript("OnShow", Deferred) end
+    for _, f in ipairs((ContainerFrames())) do f:HookScript("OnShow", placeSoon) end
 end)
 
 -- NPC windows ----------------------------------------------------------------

@@ -43,7 +43,18 @@ end
 
 -- Color codes for every palette entry, built once: Style.HEX.bad -> "ff4d4d".
 Style.HEX = {}
-for key, c in pairs(Style.colors) do Style.HEX[key] = Style.Hex(c) end
+local codes = {}   -- palette color table -> "|cffrrggbb"
+for key, c in pairs(Style.colors) do
+    Style.HEX[key] = Style.Hex(c)
+    codes[c] = "|cff" .. Style.HEX[key]
+end
+
+--- "|cffrrggbb" to start colored text in `c`; cached for palette colors.
+---@param c number[]
+---@return string
+function Style.ColorCode(c)
+    return codes[c] or ("|cff" .. Style.Hex(c))
+end
 
 --- Set a FontString's text only when it changed. Only for FontStrings that are
 --- always set through this, so the remembered text can't go stale.
@@ -63,7 +74,6 @@ end
 function Style.PowerColor(ptype)
     if ptype == 1 then return Style.colors.rage end
     if ptype == 3 then return Style.colors.energy end
-    if ptype == 0 then return Style.colors.mana end
     return Style.colors.mana
 end
 
@@ -231,16 +241,28 @@ end
 local CIRCLE = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 Style.CIRCLE = CIRCLE
 
+--- Clip texture `t` (a region of `owner`) to a circle with its own mask.
+--- Returns false on a client without mask textures, where `t` stays square.
+---@param owner table the frame that holds `t`
+---@param t table texture
+---@return boolean masked
+function Style.Round(owner, t)
+    if not owner.CreateMaskTexture then return false end
+    local ok, m = pcall(owner.CreateMaskTexture, owner)
+    if not ok or not m then return false end
+    m:SetTexture(CIRCLE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    m:SetAllPoints(t)
+    t:AddMaskTexture(m)
+    t.mask = m
+    return true
+end
+
 -- A texture clipped to a circle by its own mask.
 local function Disc(p, layer, inset)
     local t = p:CreateTexture(nil, layer)
     t:SetPoint("TOPLEFT", inset, -inset)
     t:SetPoint("BOTTOMRIGHT", -inset, inset)
-    local m = p:CreateMaskTexture()
-    m:SetTexture(CIRCLE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-    m:SetAllPoints(t)
-    t:AddMaskTexture(m)
-    t.mask = m
+    Style.Round(p, t)
     return t
 end
 
@@ -344,6 +366,8 @@ local BORDER = Style.BORDER
 Style.HOVER = { C.accent[1], C.accent[2], C.accent[3], 1 }
 local HOVER = Style.HOVER
 
+local BUTTON_BG, SELECTED_BG = { 0.13, 0.14, 0.17, 1 }, { 0.17, 0.15, 0.12, 1 }
+
 local function Hover(f)
     f:SetScript("OnEnter", function(self)
         Style.SetBorderColor(self, unpack(HOVER))
@@ -365,7 +389,7 @@ end
 function Style.Button(parent, text, width, height, onClick)
     local b = CreateFrame("Button", nil, parent)
     b:SetSize(width, height or 26)
-    b.bg = Style.Flat(b, "BACKGROUND", { 0.13, 0.14, 0.17, 1 })
+    b.bg = Style.Flat(b, "BACKGROUND", BUTTON_BG)
     b.bg:SetAllPoints()
     Style.Outline(b, BORDER)
     b.label = Style.Text(b, 12)
@@ -374,9 +398,124 @@ function Style.Button(parent, text, width, height, onClick)
     b.text = text
     Hover(b)
     b:SetScript("OnMouseDown", function(self) self.bg:SetVertexColor(0.09, 0.1, 0.12, 1) end)
-    b:SetScript("OnMouseUp", function(self) self.bg:SetVertexColor(0.13, 0.14, 0.17, 1) end)
-    b:SetScript("OnClick", function() onClick() end)
+    b:SetScript("OnMouseUp", function(self) self.bg:SetVertexColor(unpack(BUTTON_BG)) end)
+    if onClick then b:SetScript("OnClick", function() onClick() end) end
     return b
+end
+
+--- Show or hide a protected frame (one a secure frame is anchored to). Out of
+--- combat that happens now. In combat the game blocks both: a frame that should
+--- hide goes transparent and holder.combatHidden is set (the caller keeps it at
+--- alpha 0 while that's true), one that should appear waits. Either way
+--- onSettle runs once when the fight ends, to decide again.
+---@param frame table
+---@param show boolean
+---@param holder {combatHidden: boolean?, settleQueued: boolean?} the module that owns the frame
+---@param onSettle fun()
+function Style.ShowProtected(frame, show, holder, onSettle)
+    if not InCombatLockdown() then
+        if frame:IsShown() ~= show then frame:SetShown(show) end
+        holder.combatHidden = nil
+        return
+    end
+    if show then
+        -- Already up: undo a transparent hide from earlier in this fight.
+        if frame:IsShown() then
+            holder.combatHidden = nil
+            return
+        end
+    elseif not frame:IsShown() then
+        return
+    elseif not holder.combatHidden then
+        holder.combatHidden = true
+        frame:SetAlpha(0)
+    end
+    if holder.settleQueued then return end
+    holder.settleQueued = true
+    TF:AfterCombat(function()
+        holder.settleQueued = false
+        onSettle()
+    end)
+end
+
+local function AutoHideTick(self)
+    if ns.API.Now() < self.hideAt or self:IsMouseOver() then return end
+    Style.AutoHide(self, nil)
+    self:Hide()
+end
+
+--- Hide one of our frames `seconds` from now, or once the mouse leaves it after
+--- that. nil cancels. The check (an OnUpdate) exists only while a hide is pending,
+--- so the frame costs nothing while it's simply open. Sets frame.hideAt.
+---@param frame table
+---@param seconds number|nil
+function Style.AutoHide(frame, seconds)
+    if seconds and seconds > 0 then
+        frame.hideAt = ns.API.Now() + seconds
+        frame:SetScript("OnUpdate", AutoHideTick)
+    else
+        frame.hideAt = nil
+        frame:SetScript("OnUpdate", nil)
+    end
+end
+
+--- Draw a Style.Button as the chosen one of a group (amber label, outline and a
+--- warm fill) or as an ordinary button.
+---@param b table a Style.Button
+---@param on boolean
+function Style.SetSelected(b, on)
+    local tint = on and C.accent or C.muted
+    b.label:SetTextColor(tint[1], tint[2], tint[3])
+    Style.SetBorderColor(b, unpack(on and HOVER or BORDER))
+    b.bg:SetVertexColor(unpack(on and SELECTED_BG or BUTTON_BG))
+end
+
+--- A dialog holding text to copy: an optional line of instructions, a
+--- scrolling edit box and a Close button. Built hidden; `box:Open(text)` fills
+--- it, shows it and selects everything so Ctrl+C copies it.
+---@param name string global frame name
+---@param width number
+---@param height number
+---@param intro string|nil instructions above the text
+---@param y number|nil offset from the screen's center (default 0)
+---@return table box with :Open(text) and .edit
+function Style.CopyBox(name, width, height, intro, y)
+    local box = Style.Panel(UIParent, name)
+    box:SetSize(width, height)
+    box:SetPoint("CENTER", 0, y or 0)
+    box:SetFrameStrata("DIALOG")
+    box:EnableMouse(true)
+    box:Hide()
+    local top = -12
+    if intro then
+        box.text = Style.Text(box, 12)
+        box.text:SetPoint("TOPLEFT", 14, -12)
+        box.text:SetPoint("TOPRIGHT", -14, -12)
+        box.text:SetWordWrap(true)
+        box.text:SetText(intro)
+        top = -52
+    end
+    local scroll = CreateFrame("ScrollFrame", nil, box, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 14, top)
+    scroll:SetPoint("BOTTOMRIGHT", -34, 44)
+    local edit = CreateFrame("EditBox", nil, scroll)
+    edit:SetMultiLine(true)
+    edit:SetFontObject(ChatFontNormal)
+    edit:SetWidth(width - 60)
+    edit:SetAutoFocus(false)
+    edit:SetScript("OnEscapePressed", function() box:Hide() end)
+    scroll:SetScrollChild(edit)
+    box.edit = edit
+    local close = Style.Button(box, "Close", 100, 24, function() box:Hide() end)
+    close:SetPoint("BOTTOM", 0, 12)
+
+    function box:Open(text)
+        self.edit:SetText(text)
+        self:Show()
+        self.edit:SetFocus()
+        self.edit:HighlightText()
+    end
+    return box
 end
 
 -- Movers ---------------------------------------------------------------------
@@ -389,9 +528,71 @@ end
 Style.movers = {}
 local unlocked = false
 
+-- Saved points measured from a screen corner or the middle of the top or bottom
+-- edge. UIParent's size in UI units changes with UI scale and resolution, so a
+-- frame measured from mid-height (LEFT, RIGHT, CENTER) slides against one
+-- measured from a corner; two frames measured from the same corner never do.
+local EDGE_POINTS = { TOPLEFT = true, TOP = true, TOPRIGHT = true, BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true }
+
+--- The saved position for a frame at this rect, measured from the nearest corner
+--- (or the top or bottom middle for frames in the middle third of the width).
+--- All values are in UIParent units; `top` counts up from the bottom of the screen.
+---@param left number
+---@param top number
+---@param width number
+---@param height number
+---@param parentW number UIParent width
+---@param parentH number UIParent height
+---@return table position { point, relativePoint, x, y }
+function Style.EdgePoint(left, top, width, height, parentW, parentH)
+    local cx, cy = left + width / 2, top - height / 2
+    local v, y
+    if cy >= parentH / 2 then
+        v, y = "TOP", top - parentH
+    else
+        v, y = "BOTTOM", top - height
+    end
+    local h, x
+    if cx < parentW / 3 then
+        h, x = "LEFT", left
+    elseif cx > parentW * 2 / 3 then
+        h, x = "RIGHT", left + width - parentW
+    else
+        h, x = "", cx - parentW / 2
+    end
+    return { v .. h, v .. h, x, y }
+end
+
+--- True when a saved position is usable but measured from somewhere that moves
+--- against the screen corners when UI scale changes (LEFT, RIGHT, CENTER).
+---@param p any a TF.db.positions entry
+---@return boolean
+function Style.NeedsNormalising(p)
+    if type(p) ~= "table" or type(p[1]) ~= "string" or type(p[2]) ~= "string" then return false end
+    return not (EDGE_POINTS[p[1]] and p[1] == p[2])
+end
+
+-- The anchor's rect and UIParent's size, or nil while the screen isn't laid out.
+local function Rect(anchor)
+    local pw, ph = UIParent:GetWidth(), UIParent:GetHeight()
+    local left, top = anchor:GetLeft(), anchor:GetTop()
+    local w, h = anchor:GetWidth(), anchor:GetHeight()
+    if not (pw and ph and left and top and w and h) or pw <= 0 or ph <= 0 then return nil end
+    return left, top, w, h, pw, ph
+end
+
 local function SavePosition(anchor)
-    local point, _, relPoint, x, y = anchor:GetPoint(1)
-    TF.db.positions[anchor.key] = { point, relPoint, x, y }
+    local left, top, w, h, pw, ph = Rect(anchor)
+    local p
+    if left then
+        p = Style.EdgePoint(left, top, w, h, pw, ph)
+    else
+        local point, _, relPoint, x, y = anchor:GetPoint(1)
+        p = { point, relPoint, x, y }
+    end
+    TF.db.positions[anchor.key] = p
+    anchor:ClearAllPoints()
+    anchor:SetPoint(p[1], UIParent, p[2], p[3], p[4])
 end
 
 -- Saved position, or the default when none is saved or the saved one is unusable.
@@ -545,6 +746,43 @@ end
 TF:On("LOADED", function()
     for _, anchor in pairs(Style.movers) do ApplyPosition(anchor) end
 end)
+
+--- Re-save positions dragged before they were measured from corners, keeping
+--- each frame where it is on screen now. Waits for the end of combat, since
+--- some anchors are protected.
+function Style.NormalisePositions()
+    if InCombatLockdown() then
+        TF:AfterCombat(Style.NormalisePositions)
+        return
+    end
+    for key, anchor in pairs(Style.movers) do
+        if Style.NeedsNormalising(TF.db.positions[key]) and Rect(anchor) then SavePosition(anchor) end
+    end
+end
+
+TF:On("LOGIN", function() Style.NormalisePositions() end)
+
+-- UI scale or window size changed: put every frame back at its saved spot
+-- (undoing any push from clamping to a smaller screen) and tell modules.
+local pendingScreen = false
+local function ScreenChanged()
+    if InCombatLockdown() then
+        if not pendingScreen then
+            pendingScreen = true
+            TF:AfterCombat(ScreenChanged)
+        end
+        return
+    end
+    pendingScreen = false
+    if not TF.db then return end
+    for key, anchor in pairs(Style.movers) do
+        ApplyPosition(anchor)
+        Style.FitAnchor(key)
+    end
+    TF:Fire("SCREEN_CHANGED")
+end
+TF:RegisterEvent("UI_SCALE_CHANGED", ScreenChanged)
+TF:RegisterEvent("DISPLAY_SIZE_CHANGED", ScreenChanged)
 
 TF:On("COMBAT", function(inCombat)
     if inCombat and unlocked then Style.SetUnlocked(false) end

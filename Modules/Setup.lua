@@ -76,37 +76,10 @@ end
 -- A box holding text to copy, for when the layout can't be installed directly.
 local copyBox
 local function ShowCopyBox(text)
-    if not copyBox then
-        copyBox = Style.Panel(UIParent, "TankForgeUICopy")
-        copyBox:SetSize(460, 200)
-        copyBox:SetPoint("CENTER", 0, 100)
-        copyBox:SetFrameStrata("DIALOG")
-        copyBox:EnableMouse(true)
-        copyBox.text = Style.Text(copyBox, 12)
-        copyBox.text:SetPoint("TOPLEFT", 14, -12)
-        copyBox.text:SetPoint("TOPRIGHT", -14, -12)
-        copyBox.text:SetWordWrap(true)
-        copyBox.text:SetText("Press Ctrl+C to copy this layout. Then open Edit Mode, open the Layout dropdown, "
-            .. "choose Import, paste it and name it TankForgeUI.")
-        local scroll = CreateFrame("ScrollFrame", nil, copyBox, "UIPanelScrollFrameTemplate")
-        scroll:SetPoint("TOPLEFT", 14, -52)
-        scroll:SetPoint("BOTTOMRIGHT", -34, 44)
-        local edit = CreateFrame("EditBox", nil, scroll)
-        edit:SetMultiLine(true)
-        edit:SetFontObject(ChatFontNormal)
-        edit:SetWidth(400)
-        edit:SetAutoFocus(false)
-        edit:SetScript("OnEscapePressed", function() copyBox:Hide() end)
-        scroll:SetScrollChild(edit)
-        copyBox.edit = edit
-        local close = Button(copyBox, "Close", 100)
-        close:SetPoint("BOTTOM", 0, 12)
-        close:SetScript("OnClick", function() copyBox:Hide() end)
-    end
-    copyBox.edit:SetText(text)
-    copyBox:Show()
-    copyBox.edit:SetFocus()
-    copyBox.edit:HighlightText()
+    copyBox = copyBox or Style.CopyBox("TankForgeUICopy", 460, 200,
+        "Press Ctrl+C to copy this layout. Then open Edit Mode, open the Layout dropdown, "
+        .. "choose Import, paste it and name it TankForgeUI.", 100)
+    copyBox:Open(text)
 end
 
 -- Layout ---------------------------------------------------------------------
@@ -161,7 +134,7 @@ local function ActiveIndexFor(mgrLayouts, layouts, name)
     return index and NumPresets() + index or nil
 end
 
------ The saved Edit Mode layouts, or nil and a reason the player can act on.
+--- The saved Edit Mode layouts, or nil and a reason the player can act on.
 local function ReadLayouts()
     local CE = _G.C_EditMode
     if not (CE and type(CE.GetLayouts) == "function" and type(CE.SaveLayouts) == "function"

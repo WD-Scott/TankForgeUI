@@ -14,6 +14,7 @@ ns.Options = ns.Options or {}
 local Options = ns.Options
 Options.sections = Options.sections or {}   -- section records by id, for reflow and specs
 Options.choices = Options.choices or {}     -- choice button groups by setting path ("alerts.lapseWhere")
+Options.sliders = Options.sliders or {}     -- opacity sliders by setting path ("hud.alpha"), for specs
 
 local WIDTH = 600
 local COL_W = 270
@@ -108,6 +109,19 @@ local function ApplyAll()
     if ns.Tank then ns.Tank:Evaluate() end
 end
 
+-- An opacity slider moved: redraw only that frame's opacity. Called on every
+-- drag step, so it skips ApplyAll's re-finding and re-assigning of units.
+local ALPHA_APPLY = {
+    hud = function() if ns.HUD then ns.HUD:Refresh() end end,
+    healer = function() if ns.Healer then ns.Healer:Update() end end,
+    party = function() if ns.Party then ns.Party:ApplyAlpha() end end,
+}
+---@param key "hud"|"healer"|"party"
+local function ApplyAlpha(key)
+    local apply = ALPHA_APPLY[key]
+    if apply then apply() else ApplyAll() end
+end
+
 -- Widgets ----------------------------------------------------------------------
 
 local Flat, Outline, Button = Style.Flat, Style.Outline, Style.Button
@@ -190,6 +204,9 @@ local function Slider(parent, x, y, width, minV, maxV, step, get, set, format)
 
     function s:Refresh()
         local v = get()
+        -- Called every frame while dragging: only redraw a value that changed.
+        if v == self.drawn then return end
+        self.drawn = v
         local frac = (v - minV) / (maxV - minV)
         frac = math.max(0, math.min(1, frac))
         self.fill:SetWidth(math.max(1, frac * width))
@@ -212,19 +229,25 @@ local function Slider(parent, x, y, width, minV, maxV, step, get, set, format)
         local cx = GetCursorPosition() / s:GetEffectiveScale()
         s:SetFromUser(minV + (cx - left) / width * (maxV - minV))
     end
-    s:SetScript("OnMouseDown", function(self)
-        self.dragging = true
-        FromCursor()
-    end)
-    s:SetScript("OnMouseUp", function(self) self.dragging = false end)
-    s:SetScript("OnUpdate", function(self)
-        if not self.dragging then return end
+    -- Follows the cursor only while dragging: the OnUpdate exists from mouse
+    -- down to release, so an open window with idle sliders costs nothing.
+    local function StopDrag(self)
+        self.dragging = false
+        self:SetScript("OnUpdate", nil)
+    end
+    local function Drag(self)
         if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then
-            self.dragging = false
+            StopDrag(self)
             return
         end
         FromCursor()
+    end
+    s:SetScript("OnMouseDown", function(self)
+        self.dragging = true
+        self:SetScript("OnUpdate", Drag)
+        FromCursor()
     end)
+    s:SetScript("OnMouseUp", StopDrag)
     s:SetScript("OnMouseWheel", function(self, delta) self:SetFromUser(get() + delta * step) end)
     controls[#controls + 1] = s
     return s
@@ -301,11 +324,7 @@ local function Column(x, y0, width)
             b.value, b.title, b.note = ch[1], label, note
             b.Refresh = function(btn)
                 btn.selected = Get(path) == btn.value
-                local tint = btn.selected and C.accent or C.muted
-                btn.label:SetTextColor(tint[1], tint[2], tint[3])
-                Style.SetBorderColor(btn, unpack(btn.selected and HOVER or BORDER))
-                btn.bg:SetVertexColor(btn.selected and 0.17 or 0.13, btn.selected and 0.15 or 0.14,
-                    btn.selected and 0.12 or 0.17, 1)
+                Style.SetSelected(btn, btn.selected)
             end
             -- Keep the chosen one's amber outline when the mouse leaves.
             b:HookScript("OnLeave", function(btn) btn:Refresh() end)
@@ -424,11 +443,11 @@ local function BuildAppearance()
         label:SetText(row[2])
         for _, spec in ipairs({ { "alpha", IN_X }, { "oocAlpha", OUT_X } }) do
             local field = spec[1]
-            Slider(c, spec[2], y - 2, SLIDER_W, 0.1, 1, 0.05,
+            Options.sliders[key .. "." .. field] = Slider(c, spec[2], y - 2, SLIDER_W, 0.1, 1, 0.05,
                 function() return TF.db[key][field] or 1 end,
                 function(v)
                     TF.db[key][field] = v
-                    ApplyAll()
+                    ApplyAlpha(key)
                 end, Percent)
         end
         y = y - 28
@@ -474,7 +493,7 @@ local function BuildFooter()
         end },
         { "Reset positions", function() Style.ResetPositions() end },
         { "Last pull", function() ns.Report:Open(1) end },
-        { "Test alert", function() TF.commands.test.fn("") end },
+        { "Test alert", function() ns.Alerts:Test() end },
     }
     local gap = 8
     local bw = math.floor((fullW - gap * (#buttons - 1)) / #buttons)
@@ -576,7 +595,7 @@ local function Build()
         { onChange = function() TF:Print("party frame changes take effect after a /reload.") end })
     Rcol:Check("...leave out your healer", { "party", "hideHealer" },
         "Your healer already has their own panel, so they're left off the party frames. "
-        .. "Only applies while the healer panel is on.", { indent = true })
+        .. "Only applies while the healer panel is showing, so they're back on the party frames when you're not tanking.", { indent = true })
     Rcol:Check("Professions button on minimap", { "professions", "enabled" },
         "A button on the edge of the minimap that lists your profession spells. Drag it to move it around the edge.",
         { onChange = function() if TF.ApplyProfessions then TF:ApplyProfessions() end end })

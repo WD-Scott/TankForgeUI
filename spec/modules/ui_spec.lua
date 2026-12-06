@@ -114,6 +114,42 @@ describe("Stances", function()
         assert.are.equal(size, b:GetHeight())
     end)
 
+    it("rebuilds once, on the next frame, for a burst of spell events", function()
+        local A = addon.load({ world = { form = 18, known = { [2565] = true, [71] = true } } })
+        local S, api = A.ns.Stances, A.ns.API
+        assert.are.equal(0, S.count)
+        local real, reads = api.GetShapeshiftForms, 0
+        api.GetShapeshiftForms = function(...) reads = reads + 1 return real(...) end
+        wow.world.formSpell = 71
+        for _, ev in ipairs({ "SPELLS_CHANGED", "LEARNED_SPELL_IN_TAB", "SPELLS_CHANGED" }) do
+            A.fire(ev)
+        end
+        assert.are.equal(0, reads)
+        wow.advance(0)
+        local perRebuild = reads
+        reads = 0
+        A.TF:ApplyStances()
+        api.GetShapeshiftForms = real
+        -- One rebuild's worth of reads (the rebuild, then its refresh), not one per event.
+        assert.are.equal(reads, perRebuild)
+        assert.are.equal(1, S.count)
+    end)
+
+    it("rebuilds once for a burst of form-list changes", function()
+        local A = load()
+        local api = A.ns.API
+        local real, reads = api.GetShapeshiftForms, 0
+        api.GetShapeshiftForms = function(...) reads = reads + 1 return real(...) end
+        A.TF:ApplyStances()
+        local perRebuild = reads
+        reads = 0
+        for _ = 1, 3 do A.fire("UPDATE_SHAPESHIFT_FORMS") end
+        assert.are.equal(0, reads)
+        wow.advance(0)
+        api.GetShapeshiftForms = real
+        assert.are.equal(perRebuild, reads)
+    end)
+
     it("stacks several stances downward", function()
         local A = load()
         local S = A.ns.Stances
@@ -281,6 +317,31 @@ describe("Party", function()
         assert.are.same({ "party1", "party3", "party4" }, units(A))
     end)
 
+    local function hasHealer(A)
+        for _, u in ipairs(units(A)) do
+            if u == "party2" then return true end
+        end
+        return false
+    end
+
+    it("puts the healer back on the party frames when you stop tanking", function()
+        local A = load()
+        assert.is_false(hasHealer(A))
+        wow.world.form = false
+        A.fire("UPDATE_SHAPESHIFT_FORM")
+        wow.advance(11) -- past the tanking grace
+        assert.is_false(A.ns.Healer.frame:IsShown())
+        assert.is_true(hasHealer(A))
+        wow.world.form = 18
+        A.fire("UPDATE_SHAPESHIFT_FORM")
+        assert.is_false(hasHealer(A))
+    end)
+
+    it("keeps the healer on the party frames with the healer panel off", function()
+        local A = load({ healer = { enabled = false } })
+        assert.is_true(hasHealer(A))
+    end)
+
     it("includes the healer when asked to", function()
         local A = load({ party = { hideHealer = false } })
         assert.are.same({ "party1", "party2", "party3", "party4" }, units(A))
@@ -388,6 +449,13 @@ describe("Hide", function()
         A.slash("quests")
         A.slash("quests")
         assert.are.equal("never", A.TF.db.hideObjectives)
+    end)
+
+    it("reports an unknown mode instead of stepping to the next one", function()
+        load({ hideObjectives = "never" })
+        A.slash("quests sometimes")
+        assert.are.equal("never", A.TF.db.hideObjectives)
+        assert.is_truthy(wow.chatText():find('unknown quest tracker mode "sometimes"', 1, true))
     end)
 
     it("in combat mode, fades the tracker in combat and moves it after", function()

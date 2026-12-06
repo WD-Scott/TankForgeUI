@@ -362,7 +362,18 @@ local function InstallAPI(G)
         SHAMAN = { r = 0, g = 0.44, b = 0.87 }, MAGE = { r = 0.25, g = 0.78, b = 0.92 },
         ROGUE = { r = 1, g = 0.96, b = 0.41 },
     }
-    G.Enum = { PowerType = { Mana = 0, Rage = 1, Focus = 2, Energy = 3 } }
+    G.Enum = { PowerType = { Mana = 0, Rage = 1, Focus = 2, Energy = 3 },
+        DamageMeterSessionType = { Overall = 0, Current = 1, Expired = 2 },
+        DamageMeterType = { DamageDone = 0, Dps = 1, HealingDone = 2 } }
+    -- Blizzard's damage meter: world.damage is the current session's sources
+    -- ({ name, classFilename, totalAmount }), nil for no session.
+    G.C_DamageMeter = {
+        IsDamageMeterAvailable = function() return w.damageMeter ~= false end,
+        GetCombatSessionFromType = function(sessionType, meterType)
+            if sessionType ~= 1 or meterType ~= 0 or not w.damage then return nil end
+            return { combatSources = Val(w.damage) }
+        end,
+    }
     G.GetCursorPosition = function() return 0, 0 end
     G.IsMouseButtonDown = function() return false end
     G.IsShiftKeyDown = function() return w.shift end

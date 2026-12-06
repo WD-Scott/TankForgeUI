@@ -22,6 +22,39 @@ describe("Log", function()
         assert.are.same({}, lines())
     end)
 
+    it("doesn't build message lines while off", function()
+        load()
+        -- A listener that ran would ask for the spell's name; one that's gated never does.
+        local asked = 0
+        local CS = _G.C_Spell
+        local getName = CS.GetSpellName
+        CS.GetSpellName = function(...) asked = asked + 1 return getName(...) end
+        TF:Fire("CAST", { spell = 355 }, 0)
+        TF:Fire("TANK_CHANGED", true)
+        assert.are.equal(0, asked)
+        A.slash("log on")
+        asked = 0
+        TF:Fire("CAST", { spell = 355 }, 0)
+        assert.is_true(asked > 0)
+        CS.GetSpellName = getName
+    end)
+
+    it("probes Cooldown widgets once, however many headers are written", function()
+        load({ enabled = true })
+        wow.advance(1.1)
+        local made = 0
+        local create = _G.CreateFrame
+        _G.CreateFrame = function(kind, ...)
+            if kind == "Cooldown" then made = made + 1 end
+            return create(kind, ...)
+        end
+        A.slash("log clear")
+        A.slash("log clear")
+        _G.CreateFrame = create
+        assert.are.equal(0, made)
+        assert.is_true(has("==== session"))
+    end)
+
     it("keeps an earlier session's lines across a login", function()
         load({ enabled = false, lines = { "old" } })
         assert.are.same({ "old" }, lines())

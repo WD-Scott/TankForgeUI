@@ -3,7 +3,9 @@
 -- and durations come from TankCompanion's Forever kits (MIT License, see
 -- THIRD_PARTY_NOTICES.md).
 --
+--   power     the resource the HUD's power bar shows ("Rage", "Mana", ...)
 --   posture   what "set up to tank" means: forms (form IDs), formSpells, auras
+--             (buff spell IDs, such as Righteous Fury), any one of them
 --   spell/alt one spell's ranks, lowest first; the highest known rank is used
 --             and a cast of any rank counts
 --   am        active mitigation, tracked from your own casts; `primary` is the

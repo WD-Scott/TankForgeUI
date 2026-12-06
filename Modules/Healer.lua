@@ -25,6 +25,8 @@ local f = Style.Panel(UIParent, "TankForgeUIHealer")
 f:SetSize(WIDTH, HEIGHT)
 f:Hide()
 Healer.frame = f
+-- Whether the panel is meant to be showing (party frames leave the healer out only then).
+Healer.shown = false
 
 local A = Style.colors.accent
 f.portrait = Style.Portrait(f, PORTRAIT)
@@ -79,7 +81,7 @@ Healer.click = click
 
 -- Finding the healer -----------------------------------------------------------
 
------ party1..party4 that exist, only in a 5-player party (never in a raid).
+--- party1..party4 that exist, only in a 5-player party (never in a raid).
 local function PartyUnits()
     local list = {}
     if IsInGroup() and not IsInRaid() then
@@ -126,18 +128,25 @@ end
 local C = Style.colors
 local drinkName
 
-local function Tag(text, color)
-    f.tag:SetText(text)
-    f.tag:SetTextColor(unpack(color))
+local function Tag(text, colorKey)
+    Style.SetText(f.tag, text)
+    if f.tag.tfColor ~= colorKey then
+        f.tag.tfColor = colorKey
+        f.tag:SetTextColor(unpack(C[colorKey]))
+    end
 end
 
 --- The status tag, most urgent first: DEAD, OFFLINE, ATTACKED, DRINKING,
 --- LOW MANA n%, OUT OF RANGE, or "".
 ---@param unit string
+---@param dead boolean|nil already read this tick (read here when nil)
+---@param online boolean|nil already read this tick (read here when nil)
 ---@return string text, string colorKey a key of Style.colors
-function Healer.StatusTag(unit)
-    if API.IsDeadOrGhost(unit) then return "DEAD", "bad" end
-    if not API.IsConnected(unit) then return "OFFLINE", "muted" end
+function Healer.StatusTag(unit, dead, online)
+    if dead == nil then dead = API.IsDeadOrGhost(unit) end
+    if online == nil then online = API.IsConnected(unit) end
+    if dead then return "DEAD", "bad" end
+    if not online then return "OFFLINE", "muted" end
     if ns.Threat and ns.Threat.healerAttacked then return "ATTACKED", "bad" end
     drinkName = drinkName or API.GetSpellName(430) or "Drink"
     if API.GetAuraByName(unit, drinkName, "HELPFUL") then return "DRINKING", "mana" end
@@ -147,27 +156,45 @@ function Healer.StatusTag(unit)
     return "", "muted"
 end
 
---- Redraw name, bars, cast, status tag, opacity and border for the healer.
+--- Who the panel shows: name, class color, leader badge, or "none found".
+--- These change only on roster, name and leader events (and a new healer),
+--- so they aren't redrawn on the timer. A name hidden in combat keeps the
+--- last readable one.
+function Healer:UpdateIdentity()
+    local unit = self.unit
+    if not unit then
+        self.shownUnit = nil
+        Style.SetText(f.name, "|cff" .. Style.HEX.muted .. "none found|r")
+        f.leader:Hide()
+        f.portrait.tex:SetTexture(nil)
+        return
+    end
+    local name = API.UnitName(unit)
+    if name or self.shownUnit ~= unit then
+        Style.SetText(f.name, name or "?")
+        f.name:SetTextColor(API.ClassColor(API.UnitClass(unit)))
+    end
+    self.shownUnit = unit
+    f.leader:SetShown(API.IsLeader(unit))
+end
+
+--- Redraw bars, cast, status tag, opacity and border for the healer (the 0.2s timer).
 function Healer:Update()
     local unit = self.unit
     if not unit then
-        f.name:SetText("|cff" .. Style.Hex(C.muted) .. "none found|r")
-        Tag("", C.muted)
+        Tag("", "muted")
         API.SetBarValues(f.health, 0, 1, 0)
         API.SetBarValues(f.mana, 0, 1, 0)
+        -- Raw SetText: these are also written with SetFormattedText (secret
+        -- values), which Style.SetText's cache can't see.
         f.health.value:SetText("")
         f.mana.value:SetText("")
         f.cast:SetText("Target them, /tf healer")
-        f.leader:Hide()
-        f.portrait.tex:SetTexture(nil)
         if not self.combatHidden then f:SetAlpha(Style.FrameAlpha(TF.db.healer)) end
         return
     end
-    local r, g, b = API.ClassColor(API.UnitClass(unit))
-    f.name:SetText(API.UnitName(unit) or "?")
-    f.name:SetTextColor(r, g, b)
-    f.leader:SetShown(API.IsLeader(unit))
-    f.portrait.tex:SetDesaturated(API.IsDeadOrGhost(unit) or not API.IsConnected(unit))
+    local dead, online = API.IsDeadOrGhost(unit), API.IsConnected(unit)
+    f.portrait.tex:SetDesaturated(dead or not online)
 
     -- Health and mana; both may be secret in combat, which the bars accept.
     API.SetBarValues(f.health, 0, API.UnitHealthMaxRaw(unit), API.UnitHealthRaw(unit))
@@ -192,8 +219,7 @@ function Healer:Update()
         f.cast:SetText("")
     end
 
-    local text, colorKey = Healer.StatusTag(unit)
-    Tag(text, C[colorKey])
+    Tag(Healer.StatusTag(unit, dead, online))
 
     -- Your opacity setting, dimmed further only when they're confirmed out of range.
     -- Left at 0 while the panel waits to be hidden after combat (see ApplyShown).
@@ -207,6 +233,7 @@ end
 
 --- Re-find the healer (firing HEALER_CHANGED on a change) and decide whether the
 --- panel shows: enabled, and unlocked or in a party while tanking (or with no kit).
+--- Fires HEALER_SHOWN when that decision changes.
 function Healer:Refresh()
     local old = self.unit
     self.unit, self.how = self:Find()
@@ -217,47 +244,28 @@ function Healer:Refresh()
         or (inParty and (self.unit or not TF.inCombat) and (Tank.isTank or not Tank.kit)))
     show = show and true or false
     if self.testShow ~= nil then show = self.testShow end
+    if show ~= self.shown then
+        self.shown = show
+        TF:Fire("HEALER_SHOWN", show)
+    end
     self:ApplyShown(show)
     if self.unit ~= old then self:UpdatePortrait() end
+    self:UpdateIdentity()
     if show then self:Update() end
     self:SyncClick()
 end
 
 -- The click button is anchored to the panel, which makes the panel protected:
--- the game blocks showing or hiding it in combat. So in combat a panel that
--- should hide only goes transparent, one that should appear waits, and both
--- are settled once the fight ends.
-local shownQueued = false
+-- the game blocks showing or hiding it in combat. Style.ShowProtected fades a
+-- panel that should hide, holds back one that should appear, and settles both
+-- once the fight ends.
 --- Show or hide the (protected) panel; in combat, fade it and settle after.
 ---@param show boolean
 function Healer:ApplyShown(show)
-    if not InCombatLockdown() then
-        if self.combatHidden then
-            TF:Log("HEALER", "panel %s now that combat ended", show and "kept (it's needed again)" or "hidden")
-        end
-        if f:IsShown() ~= show then f:SetShown(show) end
-        self.combatHidden = nil
-        return
+    if self.combatHidden and not InCombatLockdown() then
+        TF:Log("HEALER", "panel %s now that combat ended", show and "kept (it's needed again)" or "hidden")
     end
-    if show then
-        -- Already up: undo a transparent hide from earlier in this fight.
-        if f:IsShown() then
-            self.combatHidden = nil
-            return
-        end
-    elseif f:IsShown() and not self.combatHidden then
-        self.combatHidden = true
-        f:SetAlpha(0)
-    elseif not f:IsShown() then
-        return
-    end
-    if not shownQueued then
-        shownQueued = true
-        TF:AfterCombat(function()
-            shownQueued = false
-            Healer:Refresh()
-        end)
-    end
+    Style.ShowProtected(f, show, self, function() Healer:Refresh() end)
 end
 
 --- /tf test healer: flips the panel without needing a party, to check the
@@ -278,7 +286,7 @@ function Healer:Test()
     self:Refresh()
     if self.testShow ~= nil or InCombatLockdown() then
         TF:Log("TEST", "  after: panel shown %s, alpha %s, waiting for combat to end %s",
-            tostring(f:IsShown()), D(f:GetAlpha()), tostring(shownQueued))
+            tostring(f:IsShown()), D(f:GetAlpha()), tostring(self.settleQueued == true))
     end
 end
 
@@ -318,6 +326,10 @@ TF:RegisterEvent("UNIT_PORTRAIT_UPDATE", function(_, unit)
     if unit and unit == Healer.unit then Healer:UpdatePortrait() end
 end)
 TF:RegisterEvent("PLAYER_ROLES_ASSIGNED", function() Healer:Refresh() end)
+TF:RegisterEvent("PARTY_LEADER_CHANGED", function() Healer:UpdateIdentity() end)
+TF:RegisterEvent("UNIT_NAME_UPDATE", function(_, unit)
+    if unit and unit == Healer.unit then Healer:UpdateIdentity() end
+end)
 TF:On("ENTERING_WORLD", function() Healer:Refresh() end)
 TF:On("TANK_CHANGED", function() Healer:Refresh() end)
 TF:On("UNLOCKED", function() Healer:Refresh() end)

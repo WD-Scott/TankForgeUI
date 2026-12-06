@@ -82,8 +82,8 @@ local function FullName(unit)
     return realm and (name .. "-" .. realm) or name
 end
 
------ Cache every group unit (players first, then pets) with its last readable
------ name, class and role.
+--- Cache every group unit (players first, then pets) with its last readable
+--- name, class and role.
 local function RebuildRoster()
     local units, byName, info = roster.units, roster.byName, roster.info
     wipe(units)
@@ -147,8 +147,8 @@ local list, pool = {}, {}
 
 local function ByScaled(a, b) return a.scaled > b.scaled end
 
------ Fill `list` with each group member's scaled threat on `mob`, highest first.
------ Returns true when the client hid some of it.
+--- Fill `list` with each group member's scaled threat on `mob`, highest first.
+--- Returns true when the client hid some of it.
 local function Collect(mob)
     for i = #list, 1, -1 do
         pool[#pool + 1] = list[i]
@@ -396,9 +396,13 @@ TF:RegisterEvent("NAME_PLATE_UNIT_REMOVED", function(_, unit) if unit then plate
 for _, ev in ipairs({ "UNIT_THREAT_LIST_UPDATE", "UNIT_THREAT_SITUATION_UPDATE" }) do
     TF:RegisterEvent(ev, function() dirty = true end)
 end
-for _, ev in ipairs({ "GROUP_ROSTER_UPDATE", "PLAYER_ENTERING_WORLD", "PLAYER_ROLES_ASSIGNED" }) do
+for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_ROLES_ASSIGNED" }) do
     TF:RegisterEvent(ev, function() rosterDirty = true dirty = true end)
 end
+TF:RegisterEvent("GROUP_ROSTER_UPDATE", function()
+    rosterDirty = true
+    Threat:Refresh()
+end)
 -- These fire for every nameplate too; only a group member's change touches the roster.
 for _, ev in ipairs({ "UNIT_PET", "UNIT_NAME_UPDATE" }) do
     TF:RegisterEvent(ev, function(_, unit)
@@ -406,7 +410,6 @@ for _, ev in ipairs({ "UNIT_PET", "UNIT_NAME_UPDATE" }) do
     end)
 end
 TF:RegisterEvent("PLAYER_TARGET_CHANGED", function() Threat:Refresh() end)
-TF:RegisterEvent("GROUP_ROSTER_UPDATE", function() Threat:Refresh() end)
 TF:On("TANK_CHANGED", function() Threat:Refresh() end)
 TF:On("KIT_CHANGED", function() Threat:Refresh() end)
 TF:On("UNLOCKED", function() Threat:Refresh() end)

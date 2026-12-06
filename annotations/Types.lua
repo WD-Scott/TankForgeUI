@@ -9,6 +9,7 @@
 ---| "ENTERING_WORLD"  # (isLogin: boolean, isReload: boolean)
 ---| "COMBAT"          # (inCombat: boolean) after AfterCombat's queue has run, on leaving
 ---| "UNLOCKED"        # (unlocked: boolean) /tf unlock and lock
+---| "SCREEN_CHANGED"  # () UI scale or window size changed; movers already re-placed (out of combat)
 ---| "KIT_CHANGED"     # () Tank:Build finished
 ---| "TANK_CHANGED"    # (isTank: boolean)
 ---| "CAST"            # (entry: TankEntry, now: number) one of your tracked spells was cast
@@ -22,6 +23,7 @@
 ---|                     counted: boolean) counted: false when it's the same mob flipping back within Threat.RECOUNT
 ---| "LOOSE_COUNT"     # (count: integer, onHealer: boolean) when either changes
 ---| "HEALER_CHANGED"  # (unit: string?)
+---| "HEALER_SHOWN"    # (shown: boolean) when the healer panel starts or stops being wanted on screen
 ---| "STANCES_CHANGED" # (count: integer) stance buttons in the HUD's flyout, after an out-of-combat rebuild
 
 ---@class TankForgeUI
@@ -130,6 +132,7 @@
 ---@field looseTime number seconds with any loose mob
 ---@field deaths {t: number, ready: string[]}[]
 ---@field tl {n: integer, att: table<integer, true>, cov: table<integer, integer>, hit: table<integer, integer>, trunc: boolean?}
+---@field tlEncoded EncodedTimeline|false|nil Charts.PullTimeline's cache (false: empty pull)
 ---@field primaryName string|nil
 ---@field primaryTarget number|nil
 ---@field primaryKnown boolean|nil
@@ -182,7 +185,8 @@
 ---@field lost integer
 ---@field heal number seconds healer attacked
 ---@field deaths number[] seconds into the pull
----@field tl EncodedTimeline|nil
+---@field tl EncodedTimeline|nil dropped once the run is older than Runs.TIMELINE_RUNS
+---@field dmg table<string, integer>|nil damage by group member name, from Blizzard's damage meter
 
 ---@class RunRecord
 ---@field id number time() at the start; unique
@@ -200,3 +204,4 @@
 ---@field bosses {name: string, ok: boolean, t: number}[]
 ---@field am string|nil primary mitigation name
 ---@field target number|nil coverage goal
+---@field party table<string, string>|nil class file name ("" when unknown) by member name, for pulls' dmg
