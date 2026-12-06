@@ -17,7 +17,17 @@ local Runs = {}
 ns.Runs = Runs
 
 local TIMEOUT = 15 * 60
+--- Seconds after a pull to read Blizzard's damage meter; later tries run only
+--- while every source is still secret.
+Runs.DAMAGE_RETRIES = { 0.5, 2, 5 }
+--- Party DPS rows in the latest-run view; a raid shows its top ones.
+local MAX_DPS_ROWS = 5
+Runs.MAX_DPS_ROWS = MAX_DPS_ROWS
 local MIN_PULLS = 3
+--- Runs, newest first, whose pulls keep their per-second timelines. Older runs
+--- keep every number but drop the timeline (up to ~1.8 KB a pull), so a long
+--- run history doesn't bloat the saved variables.
+Runs.TIMELINE_RUNS = 5
 local WIDTH = 480
 local PAD = 12
 local CW = WIDTH - 2 * PAD
@@ -38,7 +48,7 @@ end
 local function InDungeon(info) return info.type == "party" or info.type == "raid" end
 local function Key(info) return tostring(info.id or info.name or "?") .. ":" .. tostring(info.difficultyID or 0) end
 
------ Begin a run in the instance described by API.InstanceInfo().
+--- Begin a run in the instance described by API.InstanceInfo().
 local function Start(info)
     local now = time()
     TF.db.currentRun = {
@@ -49,8 +59,8 @@ local function Start(info)
     }
 end
 
---- reason: "new", "timeout", "command" or "disabled".
------ End the current run: kept in runHistory (and toasted) when it had enough pulls.
+--- End the current run: kept in runHistory (and toasted) when it had enough pulls.
+---@param reason "new"|"timeout"|"command"|"disabled"
 local function Finish(reason)
     local run = TF.db.currentRun
     if not run then return end
@@ -67,9 +77,18 @@ local function Finish(reason)
     local list = TF.db.runHistory
     table.insert(list, 1, run)
     while #list > (TF.db.runs.keep or 25) do table.remove(list) end
+    Runs.TrimTimelines(list)
     if reason == "command" then TF:Print("run ended and saved. /tf runs to see it.") end
     if reason ~= "disabled" and TF.db.runs.toast then
         TF:AfterCombat(function() Runs:Toast(run) end)
+    end
+end
+
+--- Drop the pull timelines of every run past the newest Runs.TIMELINE_RUNS.
+---@param list RunRecord[] newest first
+function Runs.TrimTimelines(list)
+    for i = Runs.TIMELINE_RUNS + 1, #list do
+        for _, pull in ipairs(list[i].pulls or {}) do pull.tl = nil end
     end
 end
 
@@ -83,8 +102,6 @@ local function ScheduleTimeout(seconds)
     end)
 end
 
---- Start, continue or end the current run from where you are now.
---- isLogin: a fresh login (not a /reload), when a run left open too long ends.
 --- Start, continue or end the current run from where you are now. A run ends
 --- on entering a different instance, after TIMEOUT outside, or (on a fresh
 --- login) when it was last seen more than TIMEOUT ago.
@@ -131,10 +148,89 @@ TF:On("PULL_END", function(p)
         known = p.primaryKnown and true or nil,
         taunts = p.taunts, ints = p.interrupts, lost = p.aggroLost, heal = Round(p.healerAttacked),
         deaths = deaths,
-        tl = Charts.EncodeTimeline(p.tl, p.duration),
+        tl = Charts.PullTimeline(p),
     }
     run.lastSeen = time()
+    Runs.ReadDamage(run, run.pulls[#run.pulls])
 end)
+
+--- Read the last fight's damage onto a pull, a moment after it ends (the meter
+--- can close its segment a beat after combat drops, and values can stay secret
+--- for a while). Tries each of Runs.DAMAGE_RETRIES until a source is readable,
+--- logging every try; stops once a later pull is recorded.
+---@param run RunRecord
+---@param pull RunPull
+function Runs.ReadDamage(run, pull)
+    local start = API.Now()
+    local function Try(i)
+        local delay = Runs.DAMAGE_RETRIES[i]
+        if not delay then return end
+        C_Timer.After(delay - (API.Now() - start), function()
+            -- A later pull reads its own fight; the meter's current segment is that one now.
+            if run.pulls[#run.pulls] ~= pull then
+                TF:Log("RUN", "damage read skipped: a new pull started")
+                return
+            end
+            local src, counts = API.DamageBySource()
+            local kept, leftOut
+            if counts and counts.plain > 0 then kept, leftOut = Runs.RecordDamage(run, pull, src, Runs.GroupNames()) end
+            TF:Log("RUN", "damage read +%.1fs: %s, in combat %s", API.Now() - start,
+                counts and string.format("%d sources, %d plain", counts.sources, counts.plain) or "no meter data",
+                tostring(InCombatLockdown()))
+            if kept then
+                TF:Log("RUN", "  %d in group%s", kept, #leftOut > 0 and (" (left out: " .. table.concat(leftOut, ", ") .. ")") or "")
+            elseif counts then
+                Try(i + 1)
+            end
+        end)
+    end
+    Try(1)
+end
+
+--- Names (no realm) of the players in your group, you included.
+---@return table<string, boolean>
+function Runs.GroupNames()
+    local set = {}
+    local function Add(unit)
+        local name = API.UnitName(unit)
+        if name then set[name:match("^[^%-]+") or name] = true end
+    end
+    Add("player")
+    if IsInRaid() then
+        for i = 1, 40 do Add("raid" .. i) end
+    else
+        for i = 1, 4 do Add("party" .. i) end
+    end
+    return set
+end
+
+--- Save a pull's damage by group member (from API.DamageBySource) on the pull,
+--- and each member's class on the run. Does nothing without meter data.
+---@param run RunRecord
+---@param pull RunPull
+---@param src table<string, {dmg: number, class: string|nil}>|nil
+---@param group table<string, boolean> names to keep (Runs.GroupNames)
+---@return integer kept how many sources were group members
+---@return string[] leftOut the other sources' names, sorted
+function Runs.RecordDamage(run, pull, src, group)
+    local dmg, kept, leftOut = nil, 0, {}
+    for name, e in pairs(src or {}) do
+        if group[name] then
+            kept = kept + 1
+            if e.dmg > 0 then
+                dmg = dmg or {}
+                dmg[name] = math.floor(e.dmg + 0.5)
+                run.party = run.party or {}
+                run.party[name] = e.class or run.party[name] or ""
+            end
+        else
+            leftOut[#leftOut + 1] = name
+        end
+    end
+    table.sort(leftOut)
+    pull.dmg = dmg
+    return kept, leftOut
+end
 
 TF:RegisterEvent("ENCOUNTER_END", function(_, _, name, _, _, success)
     local run = TF.db and TF.db.currentRun
@@ -143,6 +239,8 @@ TF:RegisterEvent("ENCOUNTER_END", function(_, _, name, _, _, success)
 end)
 
 TF:On("ENTERING_WORLD", function(isLogin) Runs:Check(isLogin) end)
+-- Runs saved before timelines were trimmed.
+TF:On("LOADED", function() Runs.TrimTimelines(TF.db.runHistory) end)
 TF:RegisterEvent("ZONE_CHANGED_NEW_AREA", function() Runs:Check() end)
 TF:RegisterEvent("PLAYER_LOGOUT", function()
     local run = TF.db and TF.db.currentRun
@@ -192,9 +290,34 @@ function Runs.Metrics(run)
     return m
 end
 
+--- Each group member's damage and DPS over the run, highest DPS first. DPS is
+--- per second of combat in the pulls that have damage data, so pulls recorded
+--- with the meter off don't drag it down. Empty when no pull has data.
+---@param run RunRecord
+---@return {name: string, class: string|nil, dmg: number, dps: number}[]
+function Runs.PartyDps(run)
+    local totals, secs = {}, 0
+    for _, p in ipairs(run.pulls) do
+        if p.dmg then
+            secs = secs + p.d
+            for name, v in pairs(p.dmg) do totals[name] = (totals[name] or 0) + v end
+        end
+    end
+    local out = {}
+    for name, v in pairs(totals) do
+        local class = run.party and run.party[name]
+        out[#out + 1] = { name = name, class = class ~= "" and class or nil, dmg = v, dps = secs > 0 and v / secs or 0 }
+    end
+    table.sort(out, function(a, b)
+        if a.dps ~= b.dps then return a.dps > b.dps end
+        return a.name < b.name
+    end)
+    return out
+end
+
 local CovColor = Report.CoverageColorFor
 
-local function Hex(c) return "|cff" .. Style.Hex(c) end
+local Hex = Style.ColorCode
 
 local function RunTitle(run)
     return run.instance .. (run.difficulty and (MUTED .. "  " .. run.difficulty .. "|r") or "")
@@ -229,12 +352,6 @@ toast.latest = Style.Button(toast, "Latest run", 134, 24, function() toast:Hide(
 toast.latest:SetPoint("BOTTOMLEFT", PAD, 10)
 toast.compare = Style.Button(toast, "Compare runs", 134, 24, function() toast:Hide() Runs:Open(1, "compare") end)
 toast.compare:SetPoint("BOTTOMRIGHT", -PAD, 10)
-toast:SetScript("OnUpdate", function(self)
-    if self.hideAt and API.Now() >= self.hideAt and not self:IsMouseOver() then
-        self.hideAt = nil
-        self:Hide()
-    end
-end)
 Style.Movable(toast, "runToast", "Run summary", { "TOP", "TOP", 0, -170 })
 
 --- The small end-of-run summary with buttons to the run's report or a comparison.
@@ -244,7 +361,7 @@ function Runs:Toast(run)
     toast.line:SetText(Headline(run, Runs.Metrics(run)))
     toast:SetScale(TF.db.scale or 1)
     Style.FitAnchor("runToast")
-    toast.hideAt = API.Now() + 30
+    Style.AutoHide(toast, 30)
     toast:Show()
 end
 
@@ -310,6 +427,7 @@ end
 -- Latest run view ------------------------------------------------------------
 
 local L = View()
+Runs.latest = L
 L.title = Style.Text(L, 13)
 L.title:SetPoint("TOPLEFT", PAD, 0)
 L.title:SetPoint("RIGHT", L, "RIGHT", -PAD, 0)
@@ -344,9 +462,75 @@ y = y + 16
 L.timeline = Charts.Timeline(L, CW, 30, { legend = true })
 L.timeline:SetPoint("TOPLEFT", PAD, -y)
 y = y + L.timeline:GetHeight() + 12
+-- Party DPS: a header line, then one row per member (top MAX_DPS_ROWS).
+local DPS_TOP = y
+local DPS_ROW = 15
+local DPS_NAME_W = 130
+local DPS_VALUE_W = 52
+L.dpsHead = Style.Text(L, 11)
+L.dpsHead:SetPoint("TOPLEFT", PAD, -DPS_TOP)
+L.dpsHead:SetJustifyH("LEFT")
+L.dpsHead:SetText("Party DPS")
+L.dpsNote = Muted(L, 10)
+L.dpsNote:SetPoint("LEFT", L.dpsHead, "RIGHT", 8, 0)
+L.dpsNote:SetPoint("RIGHT", L, "RIGHT", -PAD, 0)
+L.dpsRows = {}
+for i = 1, MAX_DPS_ROWS do
+    local top = DPS_TOP + 16 + (i - 1) * DPS_ROW
+    local r = {}
+    r.name = Style.Text(L, 10)
+    r.name:SetPoint("TOPLEFT", PAD, -top)
+    r.name:SetWidth(DPS_NAME_W - 6)
+    r.name:SetJustifyH("LEFT")
+    r.bar = Style.Bar(L, 8)
+    r.bar:SetPoint("TOPLEFT", PAD + DPS_NAME_W, -(top + 2))
+    r.bar:SetWidth(CW - DPS_NAME_W - DPS_VALUE_W)
+    r.value = Style.Text(L, 10)
+    r.value:SetPoint("TOPRIGHT", L, "TOPLEFT", PAD + CW, -top)
+    r.value:SetJustifyH("RIGHT")
+    L.dpsRows[i] = r
+end
 L.pager = Pager(L)
-L.pager.prev:SetPoint("TOPLEFT", PAD, -y)
-L:SetHeight(y + 20)
+
+--- Fill the Party DPS rows for a run; returns how many rows are showing.
+---@param run RunRecord
+---@return integer
+local function ShowPartyDps(run)
+    local list = Runs.PartyDps(run)
+    local me = API.UnitName("player")
+    local top = list[1] and list[1].dps or 0
+    for i, r in ipairs(L.dpsRows) do
+        local e = list[i]
+        r.name:SetShown(e ~= nil)
+        r.bar:SetShown(e ~= nil)
+        r.value:SetShown(e ~= nil)
+        if e then
+            local cr, cg, cb = API.ClassColor(e.class)
+            r.name:SetText(e.name .. (e.name == me and (MUTED .. "  you|r") or ""))
+            r.name:SetTextColor(cr, cg, cb)
+            r.bar:SetStatusBarColor(cr, cg, cb)
+            r.bar:SetValue(top > 0 and e.dps / top or 0)
+            r.value:SetText(API.Abbrev(Round(e.dps, 0)))
+        end
+    end
+    if #list == 0 then
+        L.dpsNote:SetText("No damage data. Turn on Blizzard's damage meter to record it.")
+    elseif #list > MAX_DPS_ROWS then
+        L.dpsNote:SetText("per second in combat  ·  +" .. (#list - MAX_DPS_ROWS) .. " more")
+    else
+        L.dpsNote:SetText("per second in combat")
+    end
+    return math.min(#list, MAX_DPS_ROWS)
+end
+
+-- The pager sits under however many DPS rows are showing.
+local function PlacePager(rows)
+    local py = DPS_TOP + 16 + rows * DPS_ROW + 8
+    L.pager.prev:ClearAllPoints()
+    L.pager.prev:SetPoint("TOPLEFT", PAD, -py)
+    L:SetHeight(py + 20)
+end
+PlacePager(0)
 
 local selectedPull
 
@@ -408,6 +592,7 @@ function Runs:RenderLatest()
     end
     L.bars:SetData(items, { max = 100, ref = (run.target or 0.75) * 100, gap = 2 })
     ShowPull(run, selectedPull)
+    PlacePager(ShowPartyDps(run))
 
     local n = #TF.db.runHistory
     L.pager:Set(string.format("Run %d of %d", n - latestIndex + 1, n), latestIndex < n, latestIndex > 1)

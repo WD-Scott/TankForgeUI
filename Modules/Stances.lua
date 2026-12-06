@@ -153,12 +153,13 @@ Stances.Refresh = Refresh
 -- Out of combat only: sets secure attributes, stacks the buttons (sized to
 -- the HUD's height, centered) and sizes, shows or hides the flyout. Fires
 -- STANCES_CHANGED with the new count.
+local forms = {}   -- reused between rebuilds (entries are formsBuf's)
 local function Rebuild()
     local count = 0
     local col = Col()
-    local forms = {}
+    wipe(forms)
     if Stances.Wanted() and col then
-        for i, form in ipairs(API.GetShapeshiftForms()) do
+        for i, form in ipairs(API.GetShapeshiftForms(formsBuf)) do
             if form.spellID then
                 forms[i] = form
                 count = i
@@ -267,9 +268,9 @@ TF:On("KIT_CHANGED", function() TF:ApplyStances() end)
 TF:On("ENTERING_WORLD", function() ApplyBlizz() end)
 
 -- New forms are learned out of combat; anything that arrives mid-fight waits.
-for _, ev in ipairs({ "UPDATE_SHAPESHIFT_FORMS", "SPELLS_CHANGED", "LEARNED_SPELL_IN_TAB" }) do
-    TF:RegisterEvent(ev, function() TF:ApplyStances() end)
-end
+-- A spell learned reaches here as KIT_CHANGED (Tank rebuilds once per burst of
+-- SPELLS_CHANGED); the form list's own event can also come in bursts.
+TF:RegisterEvent("UPDATE_SHAPESHIFT_FORMS", TF:Coalesce(function() TF:ApplyStances() end))
 -- These come in bursts (ACTIONBAR_UPDATE_USABLE on most rage changes,
 -- SPELL_UPDATE_COOLDOWN several times per global cooldown): refresh once per frame.
 local refreshSoon = TF:Coalesce(Refresh)

@@ -170,7 +170,8 @@ function Party:UpdateButton(b)
     API.ApplyRangeAlpha(b, unit, 1, 0.5, TF.db.party.dimOutOfRange)
 end
 
---- Give the buttons, top to bottom, every party member except the healer.
+--- Give the buttons, top to bottom, every party member, leaving out the healer
+--- while the healer panel is showing (with party.hideHealer on).
 --- Out of combat only; queued until combat ends otherwise.
 function Party:Assign()
     if not built then return end
@@ -181,7 +182,7 @@ function Party:Assign()
         end
         return
     end
-    local skip = TF.db.party.hideHealer and TF.db.healer.enabled and ns.Healer and ns.Healer.unit
+    local skip = TF.db.party.hideHealer and ns.Healer and ns.Healer.shown and ns.Healer.unit
     local units = {}
     for i = 1, 4 do
         local u = "party" .. i
@@ -296,6 +297,7 @@ for _, ev in ipairs({ "UNIT_CONNECTION", "UNIT_THREAT_SITUATION_UPDATE" }) do
 end
 
 TF:On("HEALER_CHANGED", function() Party:Assign() end)
+TF:On("HEALER_SHOWN", function() Party:Assign() end)
 TF:On("COMBAT", function() Party:ApplyAlpha() end)
 TF:On("UNLOCKED", function() Party:ApplyAlpha() end)
 

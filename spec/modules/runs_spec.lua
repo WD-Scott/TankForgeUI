@@ -141,6 +141,52 @@ describe("Runs", function()
             assert.are.equal(2, #TF.db.runHistory)
         end)
 
+        it("keeps pull timelines only for the newest runs", function()
+            load({ runs = { enabled = true, keep = 25, toast = false } })
+            local keep = Runs.TIMELINE_RUNS
+            for i = 1, keep + 1 do
+                go(i % 2 == 1 and DEADMINES or STOCKADE)
+                for _ = 1, 3 do pull() end
+            end
+            A.slash("run end")
+            local list = TF.db.runHistory
+            assert.are.equal(keep + 1, #list)
+            for i = 1, keep do
+                for _, p in ipairs(list[i].pulls) do assert.is_table(p.tl) end
+            end
+            for _, p in ipairs(list[keep + 1].pulls) do
+                assert.is_nil(p.tl)
+                assert.is_number(p.hits)
+                assert.is_number(p.d)
+            end
+        end)
+
+        it("trims timelines from runs saved before trimming, at load", function()
+            local history = {}
+            for i = 1, 7 do
+                history[i] = fixtures.run(3, { id = i })
+                for _, p in ipairs(history[i].pulls) do p.tl = { n = 1, s = "1", h = "1" } end
+            end
+            load({ runHistory = history })
+            assert.is_table(TF.db.runHistory[5].pulls[1].tl)
+            assert.is_nil(TF.db.runHistory[6].pulls[1].tl)
+            assert.is_nil(TF.db.runHistory[7].pulls[3].tl)
+        end)
+
+        it("encodes a pull's timeline once for the report and the run", function()
+            load({ runs = { enabled = true }, report = { enabled = true, autoShow = false } })
+            go(DEADMINES)
+            local encodes = 0
+            local Charts = A.ns.Charts
+            local encode = Charts.EncodeTimeline
+            Charts.EncodeTimeline = function(...) encodes = encodes + 1 return encode(...) end
+            pull()
+            Charts.EncodeTimeline = encode
+            assert.are.equal(1, encodes)
+            assert.is_table(TF.db.currentRun.pulls[1].tl)
+            assert.is_table(TF.db.history[1].tl)
+        end)
+
         it("/tf run says what's going on and ends it", function()
             load()
             A.slash("run")
@@ -189,6 +235,126 @@ describe("Runs", function()
             local m = Runs.Metrics(fixtures.run(0))
             assert.are.equal(0, m.lostPM)
             assert.is_nil(m.coverage)
+        end)
+    end)
+
+    describe("party DPS", function()
+        local SOURCES = {
+            { name = "Tanky", classFilename = "WARRIOR", totalAmount = 6000 },
+            { name = "Stabby", classFilename = "ROGUE", totalAmount = 18000 },
+            { name = "Random-OtherRealm", classFilename = "MAGE", totalAmount = 99999 },
+        }
+
+        it("saves each group member's damage after a pull", function()
+            load()
+            wow.addUnit("party1", { name = "Stabby", class = "ROGUE" })
+            w.damage = SOURCES
+            go(DEADMINES)
+            pull({ duration = 60 })
+            local p = TF.db.currentRun.pulls[1]
+            assert.is_nil(p.dmg)
+            wow.advance(1)
+            assert.are.same({ Tanky = 6000, Stabby = 18000 }, p.dmg)
+            assert.are.same({ Tanky = "WARRIOR", Stabby = "ROGUE" }, TF.db.currentRun.party)
+        end)
+
+        it("reports who it kept and who it left out", function()
+            load()
+            local run, p = fixtures.run(1), fixtures.runPull()
+            local src = { Tanky = { dmg = 100 }, Zed = { dmg = 5 }, Abe = { dmg = 7 } }
+            local kept, leftOut = Runs.RecordDamage(run, p, src, { Tanky = true })
+            assert.are.equal(1, kept)
+            assert.are.same({ "Abe", "Zed" }, leftOut)
+            assert.are.same({ Tanky = 100 }, p.dmg)
+        end)
+
+        it("tries again while every source is still secret", function()
+            load()
+            w.damage = { { name = wow.secret("Tanky"), classFilename = "WARRIOR", totalAmount = wow.secret(6000) } }
+            go(DEADMINES)
+            pull({ duration = 60 })
+            local p = TF.db.currentRun.pulls[1]
+            wow.advance(1)
+            assert.is_nil(p.dmg)
+            w.damage = { { name = "Tanky", classFilename = "WARRIOR", totalAmount = 6000 } }
+            wow.advance(1)
+            assert.are.same({ Tanky = 6000 }, p.dmg)
+            -- The last retry doesn't run once a read worked.
+            w.damage = { { name = "Tanky", classFilename = "WARRIOR", totalAmount = 1 } }
+            wow.advance(5)
+            assert.are.same({ Tanky = 6000 }, p.dmg)
+        end)
+
+        it("leaves a pull's damage to the next pull once that one starts", function()
+            load()
+            w.damage = { { name = wow.secret("Tanky"), totalAmount = wow.secret(6000) } }
+            go(DEADMINES)
+            pull({ duration = 60 })
+            wow.advance(1)
+            pull({ duration = 30 })
+            w.damage = { { name = "Tanky", classFilename = "WARRIOR", totalAmount = 900 } }
+            wow.advance(10)
+            local pulls = TF.db.currentRun.pulls
+            assert.is_nil(pulls[1].dmg)
+            assert.are.same({ Tanky = 900 }, pulls[2].dmg)
+        end)
+
+        it("gives up when the values stay secret", function()
+            load()
+            w.damage = { { name = wow.secret("Tanky"), totalAmount = wow.secret(6000) } }
+            go(DEADMINES)
+            pull({ duration = 60 })
+            wow.advance(10)
+            assert.is_nil(TF.db.currentRun.pulls[1].dmg)
+            assert.are.equal(0, wow.pendingTimers())
+        end)
+
+        it("saves nothing without meter data", function()
+            load()
+            go(DEADMINES)
+            pull({ duration = 60 })
+            wow.advance(1)
+            assert.is_nil(TF.db.currentRun.pulls[1].dmg)
+            assert.is_nil(TF.db.currentRun.party)
+        end)
+
+        it("totals the run per second of combat in pulls with data, highest first", function()
+            load()
+            local run = fixtures.run(3)
+            run.pulls[1].dmg = { Tanky = 3000, Stabby = 9000 }
+            run.pulls[2].dmg = { Tanky = 3000, Stabby = 3000, Zappy = 1200 }
+            run.party = { Tanky = "WARRIOR", Stabby = "ROGUE", Zappy = "" }
+            assert.are.same({
+                { name = "Stabby", class = "ROGUE", dmg = 12000, dps = 100 },
+                { name = "Tanky", class = "WARRIOR", dmg = 6000, dps = 50 },
+                { name = "Zappy", dmg = 1200, dps = 10 },
+            }, Runs.PartyDps(run))
+        end)
+
+        it("is empty for a run without damage data", function()
+            load()
+            assert.are.same({}, Runs.PartyDps(fixtures.run(3)))
+        end)
+
+        it("shows the top rows and how many more there are", function()
+            load()
+            local run = fixtures.run(3, { id = 1 })
+            run.pulls[1].dmg = {}
+            for i = 1, Runs.MAX_DPS_ROWS + 2 do run.pulls[1].dmg["P" .. i] = i * 100 end
+            TF.db.runHistory = { run }
+            Runs:Open(1)
+            local L = Runs.latest
+            assert.matches("+2 more", L.dpsNote:GetText(), 1, true)
+            assert.are.equal("P7", L.dpsRows[1].name:GetText())
+            assert.is_true(L.dpsRows[Runs.MAX_DPS_ROWS].name:IsShown())
+        end)
+
+        it("says so when a run has no damage data", function()
+            load()
+            TF.db.runHistory = { fixtures.run(3) }
+            Runs:Open(1)
+            assert.matches("No damage data", Runs.latest.dpsNote:GetText())
+            assert.is_false(Runs.latest.dpsRows[1].name:IsShown())
         end)
     end)
 

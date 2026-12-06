@@ -57,11 +57,17 @@ describe("Tank", function()
             assert.are.same({ [SHIELD_WALL] = true, [TAUNT] = true }, onHud)
         end)
 
-        it("rebuilds when spells change", function()
+        it("rebuilds once, on the next frame, when spells change", function()
             load()
             w.known[LAST_STAND] = true
             A.fire("SPELLS_CHANGED")
+            A.fire("SPELLS_CHANGED")
+            assert.is_false(entry(LAST_STAND).known)
+            local kits = #A.messages("KIT_CHANGED")
+            wow.advance(0)
             assert.is_true(entry(LAST_STAND).known)
+            -- Once per burst.
+            assert.are.equal(kits + 1, #A.messages("KIT_CHANGED"))
         end)
 
         it("has no kit for a class that can't tank", function()

@@ -220,34 +220,11 @@ function HUD.Mode(enabled, hasKit, isTank, unlocked, showIdle, hasStances)
     return "hidden"
 end
 
--- The panel is protected (it holds the stance flyout), so the game
--- blocks showing or hiding it in combat. In combat a HUD that should hide
--- only goes transparent, one that should appear waits, and both are settled
--- once the fight ends. Same as the healer panel.
-local shownQueued = false
+-- The panel is protected (it holds the stance flyout), so the game blocks
+-- showing or hiding it in combat: Style.ShowProtected fades it and settles
+-- after the fight. Same as the healer panel.
 local function ApplyShown(show)
-    if not InCombatLockdown() then
-        if f:IsShown() ~= show then f:SetShown(show) end
-        HUD.combatHidden = nil
-        return
-    end
-    if show then
-        if f:IsShown() then
-            HUD.combatHidden = nil
-            return
-        end
-    elseif f:IsShown() and not HUD.combatHidden then
-        HUD.combatHidden = true
-    elseif not f:IsShown() then
-        return
-    end
-    if not shownQueued then
-        shownQueued = true
-        TF:AfterCombat(function()
-            shownQueued = false
-            HUD:Refresh()
-        end)
-    end
+    Style.ShowProtected(f, show, HUD, function() HUD:Refresh() end)
 end
 
 --- Show the HUD while tanking (or unlocked, or compact when not) and it is enabled.

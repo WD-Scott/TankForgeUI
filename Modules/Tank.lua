@@ -471,10 +471,13 @@ TF:On("LOGIN", function()
     Tank:Evaluate()
 end)
 
+-- These arrive in bursts (SPELLS_CHANGED several times per spell learned):
+-- rebuild the kit once, on the next frame.
+local buildSoon = TF:Coalesce(function()
+    if TF.db then Tank:Build() end
+end)
 for _, ev in ipairs({ "SPELLS_CHANGED", "LEARNED_SPELL_IN_TAB", "PLAYER_LEVEL_UP" }) do
-    TF:RegisterEvent(ev, function()
-        if TF.db then Tank:Build() end
-    end)
+    TF:RegisterEvent(ev, buildSoon)
 end
 
 for _, ev in ipairs({ "UPDATE_SHAPESHIFT_FORM", "PLAYER_ROLES_ASSIGNED", "GROUP_ROSTER_UPDATE" }) do

@@ -17,6 +17,112 @@ describe("Style", function()
         assert.are.equal(Style.Hex(Style.colors.bad), Style.HEX.bad)
     end)
 
+    describe("ShowProtected", function()
+        local f, holder, settled
+        local function setup(shown)
+            load()
+            f = CreateFrame("Frame", nil, _G.UIParent)
+            f:SetShown(shown)
+            holder, settled = {}, 0
+        end
+        local function apply(show) Style.ShowProtected(f, show, holder, function() settled = settled + 1 end) end
+
+        it("shows and hides at once out of combat", function()
+            setup(false)
+            apply(true)
+            assert.is_true(f:IsShown())
+            apply(false)
+            assert.is_false(f:IsShown())
+            assert.are.equal(0, settled)
+        end)
+
+        it("fades a frame that should hide in combat, and settles once after", function()
+            setup(true)
+            A.combat(true)
+            apply(false)
+            apply(false)
+            assert.is_true(f:IsShown())
+            assert.are.equal(0, f:GetAlpha())
+            assert.is_true(holder.combatHidden)
+            A.combat(false)
+            assert.are.equal(1, settled)
+        end)
+
+        it("undoes the fade when the frame is wanted again in the same fight", function()
+            setup(true)
+            A.combat(true)
+            apply(false)
+            apply(true)
+            assert.is_nil(holder.combatHidden)
+            assert.is_true(f:IsShown())
+        end)
+
+        it("holds back a frame that should appear in combat until it ends", function()
+            setup(false)
+            A.combat(true)
+            apply(true)
+            assert.is_false(f:IsShown())
+            A.combat(false)
+            assert.are.equal(1, settled)
+        end)
+
+        it("leaves a hidden frame alone when it should stay hidden", function()
+            setup(false)
+            A.combat(true)
+            apply(false)
+            A.combat(false)
+            assert.are.equal(0, settled)
+        end)
+    end)
+
+    it("CopyBox starts hidden and opens holding the text", function()
+        load()
+        local box = Style.CopyBox("TankForgeUITestCopy", 400, 200, "Copy this")
+        assert.is_false(box:IsShown())
+        box:Open("hello")
+        assert.is_true(box:IsShown())
+        assert.are.equal("hello", box.edit:GetText())
+        assert.are.equal("Copy this", box.text:GetText())
+    end)
+
+    describe("AutoHide", function()
+        it("hides the frame after the delay, and only checks while a hide is pending", function()
+            load()
+            local f = CreateFrame("Frame", nil, _G.UIParent)
+            assert.is_nil(f:GetScript("OnUpdate"))
+            Style.AutoHide(f, 5)
+            assert.is_function(f:GetScript("OnUpdate"))
+            wow.advance(4)
+            wow.run(f, "OnUpdate", 0.1)
+            assert.is_true(f:IsShown())
+            wow.advance(2)
+            wow.run(f, "OnUpdate", 0.1)
+            assert.is_false(f:IsShown())
+            assert.is_nil(f:GetScript("OnUpdate"))
+            assert.is_nil(f.hideAt)
+        end)
+
+        it("waits while the mouse is over it, and nil or 0 cancels", function()
+            load()
+            local f = CreateFrame("Frame", nil, _G.UIParent)
+            local over = true
+            rawset(f, "IsMouseOver", function() return over end)
+            Style.AutoHide(f, 1)
+            wow.advance(2)
+            wow.run(f, "OnUpdate", 0.1)
+            assert.is_true(f:IsShown())
+            over = false
+            wow.run(f, "OnUpdate", 0.1)
+            assert.is_false(f:IsShown())
+            f:Show()
+            Style.AutoHide(f, 1)
+            Style.AutoHide(f, nil)
+            assert.is_nil(f:GetScript("OnUpdate"))
+            Style.AutoHide(f, 0)
+            assert.is_nil(f:GetScript("OnUpdate"))
+        end)
+    end)
+
     it("RoundPortrait has a masked texture and a ring that recolors", function()
         load()
         local p = Style.RoundPortrait(_G.UIParent, 39)
@@ -144,6 +250,109 @@ describe("Style", function()
             Style.SetUnlocked(false)
             Style.SetUnlocked(false)
             assert.are.equal(1, n)
+        end)
+
+        describe("EdgePoint", function()
+            local W, H = 1600, 900
+            local cases = {
+                { "top left", 30, 850, "TOPLEFT", 30, -50 },
+                { "top middle", 750, 850, "TOP", 0, -50 },
+                { "top right", 1450, 850, "TOPRIGHT", -50, -50 },
+                { "bottom left", 30, 150, "BOTTOMLEFT", 30, 50 },
+                { "bottom middle", 750, 150, "BOTTOM", 0, 50 },
+                { "bottom right", 1450, 150, "BOTTOMRIGHT", -50, 50 },
+                { "left, just above mid-height", 30, 500, "TOPLEFT", 30, -400 },
+                { "left, just below mid-height", 30, 480, "BOTTOMLEFT", 30, 380 },
+            }
+            for _, c in ipairs(cases) do
+                it("measures a frame at the " .. c[1] .. " from " .. c[4], function()
+                    load()
+                    -- a 100x100 frame with its top-left corner at (left, top)
+                    assert.are.same({ c[4], c[4], c[5], c[6] }, Style.EdgePoint(c[2], c[3], 100, 100, W, H))
+                end)
+            end
+
+            it("keeps two frames in the same corner the same distance apart at any screen height", function()
+                load()
+                -- healer above party, both near the top left (the 85% -> 90% overlap)
+                local a = Style.EdgePoint(36, 750, 250, 50, W, H)
+                local b = Style.EdgePoint(37, 680, 190, 178, W, H)
+                assert.are.equal(a[1], b[1])
+                for _, ph in ipairs({ 800, 853, 903, 1080 }) do
+                    -- where each top lands on a screen of height ph
+                    local topA, topB = ph + a[4], ph + b[4]
+                    assert.are.equal(70, topA - topB)
+                end
+            end)
+        end)
+
+        describe("NeedsNormalising", function()
+            it("is true for points measured from mid-height or the center", function()
+                load()
+                assert.is_true(Style.NeedsNormalising({ "LEFT", "LEFT", 37, 145 }))
+                assert.is_true(Style.NeedsNormalising({ "RIGHT", "RIGHT", -17, 12 }))
+                assert.is_true(Style.NeedsNormalising({ "CENTER", "CENTER", 0, 0 }))
+                assert.is_true(Style.NeedsNormalising({ "TOPLEFT", "LEFT", 0, 0 }))
+            end)
+
+            it("is false for corner and edge points and for unusable entries", function()
+                load()
+                for _, point in ipairs({ "TOPLEFT", "TOP", "TOPRIGHT", "BOTTOMLEFT", "BOTTOM", "BOTTOMRIGHT" }) do
+                    assert.is_false(Style.NeedsNormalising({ point, point, 1, 2 }))
+                end
+                assert.is_false(Style.NeedsNormalising(nil))
+                assert.is_false(Style.NeedsNormalising("junk"))
+                assert.is_false(Style.NeedsNormalising({ 1, 2 }))
+            end)
+        end)
+
+        describe("normalising saved positions", function()
+            -- Load without logging in, give the screen and the party anchor a size
+            -- and place, then log in.
+            local function loadLaidOut(db, inCombat)
+                A = addon.load({ db = db, login = false })
+                TF, Style = A.TF, A.ns.Style
+                rawset(_G.UIParent, "GetWidth", function() return 1600 end)
+                rawset(_G.UIParent, "GetHeight", function() return 900 end)
+                local party = Style.movers.party
+                rawset(party, "GetLeft", function() return 37 end)
+                rawset(party, "GetTop", function() return 700 end)
+                rawset(party, "GetWidth", function() return 190 end)
+                rawset(party, "GetHeight", function() return 178 end)
+                if inCombat then wow.world.inCombat = true end
+                A.fire("PLAYER_LOGIN")
+            end
+
+            it("re-saves a mid-height position from the nearest corner, where the frame is now", function()
+                loadLaidOut({ positions = { party = { "LEFT", "LEFT", 37, 145 }, hud = { "TOPLEFT", "TOPLEFT", 5, -6 } } })
+                assert.are.same({ "TOPLEFT", "TOPLEFT", 37, -200 }, TF.db.positions.party)
+                assert.are.same({ "TOPLEFT", _G.UIParent, "TOPLEFT", 37, -200 }, { Style.movers.party:GetPoint(1) })
+                assert.are.same({ "TOPLEFT", "TOPLEFT", 5, -6 }, TF.db.positions.hud)
+            end)
+
+            it("waits for the end of combat", function()
+                loadLaidOut({ positions = { party = { "LEFT", "LEFT", 37, 145 } } }, true)
+                assert.are.same({ "LEFT", "LEFT", 37, 145 }, TF.db.positions.party)
+                A.combat(false)
+                assert.are.same({ "TOPLEFT", "TOPLEFT", 37, -200 }, TF.db.positions.party)
+            end)
+
+            it("leaves positions alone while the screen has no size", function()
+                load({ positions = { party = { "LEFT", "LEFT", 37, 145 } } })
+                assert.are.same({ "LEFT", "LEFT", 37, 145 }, TF.db.positions.party)
+            end)
+        end)
+
+        it("re-places frames when the UI scale changes, after combat", function()
+            load({ positions = { hud = { "TOP", "TOP", 10, -20 } } })
+            A.combat(true)
+            Style.movers.hud:ClearAllPoints()
+            A.fire("UI_SCALE_CHANGED")
+            assert.are.equal(0, #A.messages("SCREEN_CHANGED"))
+            A.combat(false)
+            A.fire("DISPLAY_SIZE_CHANGED")
+            assert.are.equal(2, #A.messages("SCREEN_CHANGED"))
+            assert.are.same({ "TOP", _G.UIParent, "TOP", 10, -20 }, { Style.movers.hud:GetPoint(1) })
         end)
 
         it("reset forgets saved positions", function()

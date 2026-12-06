@@ -16,6 +16,12 @@ describe("Alerts", function()
     local function hide() f:Hide() end
     after_each(function() wow.uninstall() end)
 
+    it("shows the test alert even with alerts off", function()
+        load({ alerts = { enabled = false } })
+        Alerts:Test()
+        assert.are.equal("Kobold Geomancer is on your healer!", shown())
+    end)
+
     describe("loose mobs", function()
         it("warns about a mob on the healer, with your taunt's state", function()
             load()

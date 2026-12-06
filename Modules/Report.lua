@@ -90,7 +90,7 @@ local function MakeRecord(p)
         aggroLost = p.aggroLost, aggroLostTo = p.aggroLostTo,
         healerAttacked = p.healerAttacked, looseTime = p.looseTime, deaths = p.deaths,
         unusedAM = {},
-        tl = Charts.EncodeTimeline(p.tl, p.duration),
+        tl = Charts.PullTimeline(p),
     }
     -- A secondary mitigation (Demoralizing Shout) never pressed on a boss or a long pull.
     if p.encounter or p.duration >= UNUSED_AM_SECONDS then
@@ -271,11 +271,11 @@ function Report:Render(index)
     shownIndex = index
     Report.shownIndex = index
 
-    f.title:SetText((r.encounter or r.zone or "Pull") .. "  |cff" .. Style.Hex(C.muted)
+    f.title:SetText((r.encounter or r.zone or "Pull") .. "  |cff" .. Style.HEX.muted
         .. API.FormatSeconds(r.duration) .. "|r")
     f.when:SetText(Report.When(r.time))
 
-    local hex = function(c) return "|cff" .. Style.Hex(c) end
+    local hex = Style.ColorCode
     local am = r.primaryName or "Mitigation"
     local cells = {
         { "Hits taken", tostring(r.hits) },
@@ -354,19 +354,12 @@ f.next:SetScript("OnClick", function() Report:Render(shownIndex - 1) end)
 --- Open the report window on history[index], or say there are no pulls yet.
 function Report:Open(index)
     if Report:Render(index or 1) then
-        f.hideAt = nil
+        Style.AutoHide(f, nil)
         f:Show()
     else
         TF:Print("no pulls recorded yet. Pulls are recorded while you tank in dungeons and raids.")
     end
 end
-
-f:SetScript("OnUpdate", function(self)
-    if self.hideAt and API.Now() >= self.hideAt and not self:IsMouseOver() then
-        self.hideAt = nil
-        self:Hide()
-    end
-end)
 
 -- Recording ------------------------------------------------------------------
 
@@ -382,7 +375,7 @@ TF:On("PULL_END", function(p)
     if cfg.autoShow then
         Report:Render(1)
         f:Show()
-        f.hideAt = (cfg.hideAfter or 0) > 0 and (API.Now() + cfg.hideAfter) or nil
+        Style.AutoHide(f, cfg.hideAfter)
     end
 end)
 

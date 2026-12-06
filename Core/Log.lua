@@ -89,6 +89,17 @@ end
 
 -- Session header -----------------------------------------------------------------
 
+-- Whether Cooldown widgets take duration objects. Answered by making one
+-- Cooldown, once: frames can't be freed, so a probe per header leaked one.
+local durationCooldowns
+local function HasDurationCooldowns()
+    if durationCooldowns == nil then
+        local ok, cd = pcall(CreateFrame, "Cooldown", nil, UIParent, "CooldownFrameTemplate")
+        durationCooldowns = (ok and cd and cd.SetCooldownFromDurationObject ~= nil) and true or false
+    end
+    return durationCooldowns
+end
+
 local function Header()
     local version, build, _, toc = GetBuildInfo()
     TF:Log("SESS", "==== session %s, TankForgeUI %s, client %s (%s) interface %s",
@@ -116,10 +127,7 @@ local function Header()
         .. "GetSpellCooldownDuration %s, UnitHealthPercent %s, UnitPowerPercent %s, CurveConstants %s, "
         .. "EditMode ImportLayout %s",
         tostring(type(issecretvalue) == "function"), tostring(UIParent.SetAlphaFromBoolean ~= nil),
-        (function()
-            local ok, cd = pcall(CreateFrame, "Cooldown", nil, UIParent, "CooldownFrameTemplate")
-            return tostring(ok and cd and cd.SetCooldownFromDurationObject ~= nil or false)
-        end)(),
+        tostring(HasDurationCooldowns()),
         tostring(C_Spell and C_Spell.GetSpellCooldownDuration ~= nil), tostring(UnitHealthPercent ~= nil),
         tostring(UnitPowerPercent ~= nil), tostring(CurveConstants ~= nil),
         tostring(EditModeManagerFrame and EditModeManagerFrame.ImportLayout ~= nil))
@@ -212,6 +220,28 @@ function Log:Probe(context)
     else
         TF:Log("PROBE", "no enemy nameplates visible")
     end
+    TF:Log("PROBE", "damage meter: %s", (function()
+        local DM, E = _G.C_DamageMeter, _G.Enum
+        if type(DM) ~= "table" then return "missing" end
+        local ok, avail, why = pcall(DM.IsDamageMeterAvailable)
+        local head = "available " .. (ok and (D(avail) .. (why and (" (" .. D(why) .. ")") or "")) or "error")
+        local st = E and E.DamageMeterSessionType and E.DamageMeterSessionType.Current
+        local mt = E and E.DamageMeterType and E.DamageMeterType.DamageDone
+        local okS, session = pcall(DM.GetCombatSessionFromType, st, mt)
+        if not okS then return head .. ", session error: " .. tostring(session):sub(1, 80) end
+        if API.IsSecret(session) then return head .. ", session secret" end
+        if type(session) ~= "table" then return head .. ", session " .. D(session) end
+        local src = session.combatSources
+        if API.IsSecret(src) then return head .. ", sources secret" end
+        if type(src) ~= "table" then return head .. ", sources " .. D(src) end
+        local list = {}
+        for i = 1, math.min(#src, 5) do
+            local e = src[i]
+            local okE, text = pcall(function() return D(e.name) .. " " .. D(e.classFilename) .. " " .. D(e.totalAmount) end)
+            list[#list + 1] = okE and text or "unreadable"
+        end
+        return head .. ", " .. #src .. " sources" .. (#list > 0 and (": " .. table.concat(list, "; ")) or "")
+    end)())
     if IsInGroup() and not IsInRaid() then
         for i = 1, 4 do
             local u = "party" .. i
@@ -264,47 +294,60 @@ TF:On("COMBAT", function(inCombat)
     end
 end)
 
-TF:On("TANK_CHANGED", function(on)
+-- Messages worth a line. Each listener only runs with the log on, so its
+-- arguments (spell names, tostring calls) cost nothing otherwise: HIT comes
+-- with every hit you take.
+local function LogOn(message, fn)
+    TF:On(message, function(...)
+        if Log:IsOn() then fn(...) end
+    end)
+end
+
+LogOn("TANK_CHANGED", function(on)
     TF:Log("TANK", "tanking %s (%s, form %s, role %s)", tostring(on), tostring(ns.Tank:Reason()),
         tostring(API.GetShapeshiftFormID()), tostring(API.UnitRole("player")))
 end)
 
-TF:On("KIT_CHANGED", function()
+LogOn("KIT_CHANGED", function()
     TF:Log("TANK", "spells rebuilt: %d tracked, %d icons", #ns.Tank.entries, #ns.Tank.icons)
 end)
 
-TF:On("CAST", function(entry)
+LogOn("CAST", function(entry)
     TF:Log("CAST", "%s (%d)", tostring(API.GetSpellName(entry.spell)), entry.spell)
 end)
 
-TF:On("HIT", function(kind, physical, secretKind)
+LogOn("HIT", function(kind, physical, secretKind)
     local Tank = ns.Tank
     TF:Log("HIT", "%s physical %s%s, mitigation up %s", kind, tostring(physical), secretKind and " (kind secret)" or "",
         tostring(Tank.primary and Tank:IsActive(Tank.primary)))
 end)
 
-TF:On("LOOSE", function(mob, victim, onHealer, wasOnMe, _, counted)
+LogOn("LOOSE", function(mob, victim, onHealer, wasOnMe, _, counted)
     TF:Log("LOOSE", "%s -> %s (healer %s, was on me %s, counted %s)", tostring(mob or "a mob"), tostring(victim),
         tostring(onHealer), tostring(wasOnMe), tostring(counted))
 end)
 
-TF:On("PULL_START", function(p)
+LogOn("PULL_START", function(p)
     TF:Log("PULL", "start in %s (instance %s)", tostring(p.zone), tostring(p.instance))
 end)
 
-TF:On("PULL_END", function(p)
+LogOn("PULL_END", function(p)
     TF:Log("PULL", "end after %.1fs: hits %d (relevant %d, unmitigated %d), under attack %.1fs, covered %.1fs, "
         .. "longest gap %.1fs, taunts %d, interrupts %d, lost %d, healer attacked %.1fs, deaths %d",
         p.duration, p.hits, p.hitsRelevant, p.hitsUnmitigated, p.underAttack, p.covered, p.longestGap,
         p.taunts, p.interrupts, p.aggroLost, p.healerAttacked, #p.deaths)
 end)
 
-TF:On("DEATH", function(ready)
+LogOn("DEATH", function(ready)
     TF:Log("DEATH", "died; still ready: %s", #ready > 0 and table.concat(ready, ", ") or "nothing")
 end)
 
-TF:On("HEALER_CHANGED", function(unit)
+LogOn("HEALER_CHANGED", function(unit)
     TF:Log("HEALER", "healer is now %s", ns.Healer and ns.Healer:Describe() or tostring(unit))
+end)
+
+LogOn("HEALER_SHOWN", function(shown)
+    TF:Log("HEALER", "healer panel %s", shown and "wanted" or "not wanted")
 end)
 
 TF:RegisterEvent("GROUP_ROSTER_UPDATE", function()
@@ -380,35 +423,8 @@ local copyBox
 local function ShowLines(count)
     local lines = store.lines
     local first = math.max(1, #lines - count + 1)
-    local text = table.concat(lines, "\n", first, #lines)
-    if not copyBox then
-        local Style = ns.Style
-        copyBox = Style.Panel(UIParent, "TankForgeUILogBox")
-        copyBox:SetSize(640, 400)
-        copyBox:SetPoint("CENTER")
-        copyBox:SetFrameStrata("DIALOG")
-        copyBox:EnableMouse(true)
-        local scroll = CreateFrame("ScrollFrame", nil, copyBox, "UIPanelScrollFrameTemplate")
-        scroll:SetPoint("TOPLEFT", 12, -12)
-        scroll:SetPoint("BOTTOMRIGHT", -32, 44)
-        local edit = CreateFrame("EditBox", nil, scroll)
-        edit:SetMultiLine(true)
-        edit:SetFontObject(ChatFontNormal)
-        edit:SetWidth(590)
-        edit:SetAutoFocus(false)
-        edit:SetScript("OnEscapePressed", function() copyBox:Hide() end)
-        scroll:SetScrollChild(edit)
-        copyBox.edit = edit
-        local close = CreateFrame("Button", nil, copyBox, "UIPanelButtonTemplate")
-        close:SetSize(100, 24)
-        close:SetPoint("BOTTOM", 0, 12)
-        close:SetText("Close")
-        close:SetScript("OnClick", function() copyBox:Hide() end)
-    end
-    copyBox.edit:SetText(text)
-    copyBox:Show()
-    copyBox.edit:SetFocus()
-    copyBox.edit:HighlightText()
+    copyBox = copyBox or ns.Style.CopyBox("TankForgeUILogBox", 640, 400)
+    copyBox:Open(table.concat(lines, "\n", first, #lines))
 end
 
 --- Turn recording on (writes a fresh session header) or off. Needs PLAYER_LOGIN first.

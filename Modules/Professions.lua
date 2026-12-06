@@ -42,28 +42,41 @@ local function SpellAt(slot)
     return nil
 end
 
--- Every castable profession spell, primary professions first, plus the icon
--- of the first profession.
-local function ProfessionSpells()
-    local list, firstIcon = {}, nil
-    if type(_G.GetProfessions) ~= "function" or type(_G.GetProfessionInfo) ~= "function" then
-        return list, firstIcon
-    end
+-- Call fn(icon, numAbilities, spellOffset) for each profession the player has,
+-- primary professions first.
+local function EachProfession(fn)
+    if type(_G.GetProfessions) ~= "function" or type(_G.GetProfessionInfo) ~= "function" then return end
     local ok, prof1, prof2, arch, fish, cook = pcall(_G.GetProfessions)
-    if not ok then return list, firstIcon end
+    if not ok then return end
     for _, index in ipairs({ prof1 or false, prof2 or false, cook or false, fish or false, arch or false }) do
         if index then
             local ok2, _, icon, _, _, numAbilities, spellOffset = pcall(_G.GetProfessionInfo, index)
-            if ok2 then
-                firstIcon = firstIcon or icon
-                for i = 1, (API.PlainNumber(numAbilities) or 0) do
-                    local spell = SpellAt((API.PlainNumber(spellOffset) or 0) + i)
-                    if spell and spell.name then list[#list + 1] = spell end
-                end
-            end
+            if ok2 and fn(icon, numAbilities, spellOffset) then return end
         end
     end
-    return list, firstIcon
+end
+
+-- Every castable profession spell, primary professions first.
+local function ProfessionSpells()
+    local list = {}
+    EachProfession(function(_, numAbilities, spellOffset)
+        for i = 1, (API.PlainNumber(numAbilities) or 0) do
+            local spell = SpellAt((API.PlainNumber(spellOffset) or 0) + i)
+            if spell and spell.name then list[#list + 1] = spell end
+        end
+    end)
+    return list
+end
+
+--- The first profession's icon, without reading the spellbook.
+---@return number|string|nil
+local function ProfessionIcon()
+    local first
+    EachProfession(function(icon)
+        first = icon
+        return icon ~= nil
+    end)
+    return first
 end
 
 -- Flyout ---------------------------------------------------------------------
@@ -149,8 +162,7 @@ end
 
 local function UpdateIcon()
     if not button then return end
-    local _, icon = ProfessionSpells()
-    button.icon:SetTexture(icon or DEFAULT_ICON)
+    button.icon:SetTexture(ProfessionIcon() or DEFAULT_ICON)
 end
 
 local function DragUpdate()
@@ -184,14 +196,7 @@ local function BuildButton()
     button.icon = button:CreateTexture(nil, "ARTWORK")
     button.icon:SetSize(18, 18)
     button.icon:SetPoint("CENTER")
-    if button.CreateMaskTexture then
-        local mask = button:CreateMaskTexture()
-        mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-        mask:SetAllPoints(button.icon)
-        button.icon:AddMaskTexture(mask)
-    else
-        button.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    end
+    if not Style.Round(button, button.icon) then button.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 
     button:SetScript("OnClick", function()
         if InCombatLockdown() then
@@ -240,7 +245,9 @@ TF:On("COMBAT", function(inCombat)
     if inCombat and flyout and flyout:IsShown() then flyout:Hide() end
 end)
 
-TF:RegisterEvent("SKILL_LINES_CHANGED", function() UpdateIcon() end)
+-- Fires for every weapon-skill point, in bursts and mid-fight: only the icon
+-- can change, and it's read once on the next frame.
+TF:RegisterEvent("SKILL_LINES_CHANGED", TF:Coalesce(function() UpdateIcon() end))
 
 TF:AddCommand("prof", function()
     TF.db.professions.enabled = not TF.db.professions.enabled

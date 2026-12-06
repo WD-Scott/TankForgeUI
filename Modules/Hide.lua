@@ -8,59 +8,68 @@ local _, ns = ...
 local TF = ns.TF
 local Style = ns.Style
 
+local Hide = {}
+ns.Hide = Hide
+
+-- Moving Blizzard pieces out of sight -----------------------------------------
+--
+-- Each piece is hidden by moving it under a hidden frame, out of combat, and
+-- moved back to where it was when hiding is turned off. Blizzard can show it or
+-- change its alpha all it likes; it stays invisible with its parent. Nothing
+-- else here calls a piece's methods, hooks them, or writes fields on it: doing
+-- that runs Blizzard's code tainted (see Modules/Stances.lua).
+
+local hiddenParent = Style.hiddenParent
+local homes = {}    -- [piece] = its parent before it was moved
+
+--- Move `pieces` under the hidden frame (hide) or back home. Out of combat only;
+--- a change asked for in combat waits for the fight to end.
+---@param pieces table[] frames or regions
+---@param hide boolean
+---@param retry fun() reapplies the current setting after combat
+---@return boolean applied false when it had to wait
+local function Stash(pieces, hide, retry)
+    if InCombatLockdown() then
+        TF:AfterCombat(retry)
+        return false
+    end
+    for _, piece in ipairs(pieces) do
+        local moved = homes[piece] ~= nil
+        if hide and not moved then
+            homes[piece] = piece:GetParent() or UIParent
+            piece:SetParent(hiddenParent)
+        elseif not hide and moved then
+            piece:SetParent(homes[piece])
+            homes[piece] = nil
+        end
+    end
+    return true
+end
+
 -- Player frame ---------------------------------------------------------------
 
-local frame = _G.PlayerFrame
 local pieces = {}
-local updating = {}
-local hooked = false
+local playerQueued = false
 
 -- Captured now, before addons that load later add anything to the frame.
+local frame = _G.PlayerFrame
 if frame then
     for _, child in ipairs({ frame:GetChildren() }) do pieces[#pieces + 1] = child end
     for _, region in ipairs({ frame:GetRegions() }) do pieces[#pieces + 1] = region end
 end
 
-local function HidePlayer()
-    return TF.db and TF.db.hidePlayerFrame
-end
-
-local function UpdatePiece(piece)
-    updating[piece] = true
-    -- Alpha is never blocked in combat.
-    piece:SetAlpha(HidePlayer() and 0 or 1)
-    if not (piece.IsProtected and piece:IsProtected() and InCombatLockdown()) then
-        if HidePlayer() then
-            piece:Hide()
-        elseif piece.tfWasShown then
-            piece:Show()
-        end
-    end
-    updating[piece] = nil
-end
-
 local function ApplyPlayerFrame()
-    if not frame then return end
-    if not hooked then
-        for _, piece in ipairs(pieces) do
-            piece.tfWasShown = piece:IsShown()
-            hooksecurefunc(piece, "Show", function(self)
-                if HidePlayer() and not updating[self] then UpdatePiece(self) end
-            end)
-            hooksecurefunc(piece, "SetAlpha", function(self)
-                if HidePlayer() and not updating[self] then UpdatePiece(self) end
-            end)
-        end
-        hooked = true
-    end
-    for _, piece in ipairs(pieces) do UpdatePiece(piece) end
-    if InCombatLockdown() then TF:AfterCombat(ApplyPlayerFrame) end
+    if playerQueued or #pieces == 0 then return end
+    local hide = TF.db and TF.db.hidePlayerFrame and true or false
+    if not Stash(pieces, hide, function()
+        playerQueued = false
+        ApplyPlayerFrame()
+    end) then playerQueued = true end
 end
 
 -- Action bar art -------------------------------------------------------------
 
-local artUpdating = {}
-local artHooked = {}
+local artQueued = false
 
 local function ArtRegions()
     local list = {}
@@ -76,23 +85,18 @@ local function ArtRegions()
 end
 
 local function ApplyBarArt()
-    local hide = TF.db.hideBarArt
-    for _, region in ipairs(ArtRegions()) do
-        artUpdating[region] = true
-        region:SetAlpha(hide and 0 or 1)
-        artUpdating[region] = nil
-        if not artHooked[region] then
-            hooksecurefunc(region, "SetAlpha", function(self)
-                if TF.db.hideBarArt and not artUpdating[self] then
-                    artUpdating[self] = true
-                    self:SetAlpha(0)
-                    artUpdating[self] = nil
-                end
-            end)
-            artHooked[region] = true
-        end
-    end
+    if artQueued then return end
+    local hide = TF.db and TF.db.hideBarArt and true or false
+    if not Stash(ArtRegions(), hide, function()
+        artQueued = false
+        ApplyBarArt()
+    end) then artQueued = true end
 end
+
+--- True while a Blizzard piece is moved out of sight by this module.
+---@param piece table
+---@return boolean
+function Hide.IsStashed(piece) return homes[piece] ~= nil end
 
 -- Action bar tooltips --------------------------------------------------------
 
@@ -252,13 +256,16 @@ local MODE_NAMES = { never = "never hidden", always = "always hidden", instance 
 TF:AddCommand("quests", function(arg)
     arg = strlower(strtrim(arg or ""))
     if arg == "dungeons" or arg == "raids" then arg = "instance" end
-    if not MODE_NAMES[arg] then
+    if arg == "" then
         -- No argument: step to the next mode.
         local cur = TF.db.hideObjectives
         for i, m in ipairs(ns.OBJECTIVE_MODES) do
             if m == cur then arg = ns.OBJECTIVE_MODES[i % #ns.OBJECTIVE_MODES + 1] break end
         end
-        arg = arg ~= "" and MODE_NAMES[arg] and arg or "always"
+        if not MODE_NAMES[arg] then arg = "always" end
+    elseif not MODE_NAMES[arg] then
+        TF:Print('unknown quest tracker mode "' .. arg .. '". Use never, always, dungeons or combat.')
+        return
     end
     TF.db.hideObjectives = arg
     ApplyObjectives()

@@ -14,6 +14,37 @@ describe("Healer", function()
     end
     after_each(function() wow.uninstall() end)
 
+    describe("panel identity", function()
+        it("shows the healer's name and keeps it when it's hidden in combat", function()
+            load({ party1 = { name = "Holly", class = "PRIEST", role = "HEALER" } })
+            local f = Healer.frame
+            Healer:Refresh()
+            assert.are.equal("Holly", f.name:GetText())
+            A.combat(true)
+            w.units.party1.name = wow.secret("Holly")
+            Healer:Refresh()
+            wow.advance(0.5)
+            assert.are.equal("Holly", f.name:GetText())
+        end)
+
+        it("doesn't redraw the name on the timer", function()
+            load({ party1 = { name = "Holly", class = "PRIEST", role = "HEALER" } })
+            local f = Healer.frame
+            Healer:Refresh()
+            local sets = 0
+            local set = f.name.SetText
+            rawset(f.name, "SetText", function(...) sets = sets + 1 return set(...) end)
+            for _ = 1, 5 do Healer:Update() end
+            assert.are.equal(0, sets)
+        end)
+
+        it("says none found without a healer", function()
+            load({ party1 = { name = "M", class = "MAGE" } })
+            Healer:Refresh()
+            assert.is_truthy(Healer.frame.name:GetText():find("none found"))
+        end)
+    end)
+
     describe("Find", function()
         it("prefers the HEALER role", function()
             load({ party1 = { name = "P", class = "PRIEST", role = "DAMAGER" },

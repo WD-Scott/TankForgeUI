@@ -235,6 +235,44 @@ describe("API", function()
         end)
     end)
 
+    describe("DamageBySource", function()
+        it("reads the current session's damage by name, realm dropped", function()
+            w.damage = {
+                { name = "Tanky", classFilename = "WARRIOR", totalAmount = 1200 },
+                { name = "Stabby-Finreaper", classFilename = "ROGUE", totalAmount = 3400 },
+            }
+            assert.are.same({
+                Tanky = { dmg = 1200, class = "WARRIOR" },
+                Stabby = { dmg = 3400, class = "ROGUE" },
+            }, API.DamageBySource())
+        end)
+
+        it("cuts names to the first word, like UnitName", function()
+            w.damage = { { name = "Desmonious Rex", classFilename = "PALADIN", totalAmount = 4139 } }
+            assert.are.same({ Desmonious = { dmg = 4139, class = "PALADIN" } }, API.DamageBySource())
+        end)
+
+        it("skips sources with secret names or amounts", function()
+            w.damage = {
+                { name = "Tanky", classFilename = "WARRIOR", totalAmount = wow.secret(1200) },
+                { name = wow.secret("Stabby"), classFilename = "ROGUE", totalAmount = 3400 },
+                { name = "Zappy", totalAmount = 50 },
+            }
+            local src, counts = API.DamageBySource()
+            assert.are.same({ Zappy = { dmg = 50 } }, src)
+            assert.are.same({ sources = 3, plain = 1 }, counts)
+        end)
+
+        it("is nil without a meter, with it off, or without a session", function()
+            assert.is_nil(API.DamageBySource())
+            w.damage = {}
+            w.damageMeter = false
+            assert.is_nil(API.DamageBySource())
+            _G.C_DamageMeter = nil
+            assert.is_nil(API.DamageBySource())
+        end)
+    end)
+
     describe("range", function()
         it("counts out of range only when the client checked", function()
             assert.is_false((API.RangeState("party1")))
